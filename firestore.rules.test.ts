@@ -1,0 +1,96 @@
+/**
+ * Security Rule Verification Scenarios (Dirty Dozen) for CampusEye.
+ * Designed for @firebase/rules-unit-testing when running the Firebase Local Emulator.
+ */
+export const dirtyDozenSecuritySpecs = [
+  {
+    name: '1. Self-Admin Escalation on Registration',
+    path: 'users/student1',
+    operation: 'create',
+    payload: { uid: 'student1', role: 'admin', fullName: 'Test', email: 's1@campus.edu', studentId: '1RV23CS001' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Role Update Escalation by Student',
+    path: 'users/student1',
+    operation: 'update',
+    payload: { role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Ghost Shadow Field Injection',
+    path: 'users/student1',
+    operation: 'create',
+    payload: { uid: 'student1', role: 'student', isVerifiedAdmin: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Unverified Email Spoofing Admin List',
+    path: 'complaints',
+    operation: 'list',
+    auth: { uid: 'attacker', email: 'murudanagashree@gmail.com', email_verified: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Cross-Student Complaint Read',
+    path: 'complaints/complaint_student1',
+    operation: 'get',
+    auth: { uid: 'student2' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Cross-Student Complaint Scrape',
+    path: 'complaints',
+    operation: 'list',
+    auth: { uid: 'student2' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Complaint Identity Spoofing',
+    path: 'complaints/complaint_new',
+    operation: 'create',
+    auth: { uid: 'student2' },
+    payload: { userId: 'student1', status: 'Pending' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Status Shortcutting on Create',
+    path: 'complaints/complaint_new',
+    operation: 'create',
+    auth: { uid: 'student1' },
+    payload: { userId: 'student1', status: 'Resolved', adminRemarks: 'Auto-approved' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Priority Score Tampering',
+    path: 'complaints/complaint_new',
+    operation: 'create',
+    auth: { uid: 'student1' },
+    payload: { userId: 'student1', severity: 'Low', priorityScore: 100, priorityLabel: 'Critical' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Student Updating Complaint Status',
+    path: 'complaints/complaint_student1',
+    operation: 'update',
+    auth: { uid: 'student1' },
+    payload: { status: 'Resolved' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Oversized Image Data URL Poisoning',
+    path: 'complaints/complaint_new',
+    operation: 'create',
+    auth: { uid: 'student1' },
+    payload: { imageDataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(500000) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. PII Leak in complaintSummaries',
+    path: 'complaintSummaries/complaint_new',
+    operation: 'create',
+    auth: { uid: 'student1' },
+    payload: { userId: 'student1', email: 'leak@campus.edu' },
+    expected: 'PERMISSION_DENIED',
+  },
+];

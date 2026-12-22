@@ -1,0 +1,6 @@
+{
+  "name": "CampusEye",
+  "description": "AI-Powered Smart Campus Problem Detection and Management System for reporting, triaging, and resolving campus maintenance issues.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

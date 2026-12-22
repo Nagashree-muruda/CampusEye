@@ -1,0 +1,301 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitive & Identity Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        ) ||
+        (
+          request.auth.token.email == 'murudanagashree@gmail.com' &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'studentId', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'studentId', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
+        && data.studentId is string && data.studentId.size() >= 2 && data.studentId.size() <= 40
+        && data.role in ['student', 'admin']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['garbage', 'pothole', 'water_leakage', 'damaged_equipment'];
+    }
+
+    function isValidSeverity(sev) {
+      return sev in ['Low', 'Medium', 'High', 'Critical'];
+    }
+
+    function isValidStatus(st) {
+      return st in ['Pending', 'In Progress', 'Resolved'];
+    }
+
+    function isValidPriority(score, label, severity, matchCount) {
+      return score is number
+        && score >= 0 && score <= 100
+        && (
+          (score < 30 && label == 'Low') ||
+          (score >= 30 && score < 60 && label == 'Medium') ||
+          (score >= 60 && score < 80 && label == 'High') ||
+          (score >= 80 && label == 'Critical')
+        )
+        && (
+          (severity == 'Low' && score >= 10 && score <= 10 + (matchCount * 5)) ||
+          (severity == 'Medium' && score >= 30 && score <= 30 + (matchCount * 5)) ||
+          (severity == 'High' && score >= 60 && score <= 60 + (matchCount * 5)) ||
+          (severity == 'Critical' && score >= 80 && score <= 100)
+        );
+    }
+
+    function isValidAiSuggestion(ai) {
+      return ai == null || (
+        ai is map
+        && ai.keys().hasAll(['predictedCategory', 'visualDescription', 'isRelevantCampusIssue', 'reasoning'])
+        && ai.keys().hasOnly(['predictedCategory', 'confidence', 'visualDescription', 'isRelevantCampusIssue', 'reasoning'])
+        && ai.predictedCategory in ['garbage', 'pothole', 'water_leakage', 'damaged_equipment', 'unknown']
+        && ai.visualDescription is string && ai.visualDescription.size() <= 600
+        && ai.isRelevantCampusIssue is bool
+        && ai.reasoning is string && ai.reasoning.size() <= 600
+        && (!('confidence' in ai) || ai.confidence == null || (ai.confidence is number && ai.confidence >= 0 && ai.confidence <= 1))
+      );
+    }
+
+    function isValidDuplicateMatches(matches) {
+      return matches is list
+        && matches.size() <= 5
+        && (
+          matches.size() == 0 ||
+          (
+            matches[0] is map
+            && matches[0].keys().hasAll(['complaintId', 'similarity', 'status', 'location', 'title'])
+            && matches[0].keys().hasOnly(['complaintId', 'similarity', 'status', 'location', 'title'])
+            && matches[0].complaintId is string && matches[0].complaintId.size() <= 32
+            && matches[0].similarity is number && matches[0].similarity >= 0 && matches[0].similarity <= 100
+            && matches[0].status is string && matches[0].status.size() <= 30
+            && matches[0].location is string && matches[0].location.size() <= 120
+            && matches[0].title is string && matches[0].title.size() <= 140
+          )
+        );
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+          'complaintId', 'userId', 'studentName', 'studentId', 'title',
+          'description', 'location', 'category', 'severity', 'imageDataUrl',
+          'duplicateMatches', 'priorityScore', 'priorityLabel', 'status',
+          'adminRemarks', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintId', 'userId', 'studentName', 'studentId', 'title',
+          'description', 'location', 'category', 'severity', 'imageDataUrl',
+          'aiSuggestion', 'duplicateMatches', 'priorityScore', 'priorityLabel',
+          'status', 'adminRemarks', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
+        && data.complaintId.matches('^CE-[0-9]{4}-[0-9]{4,}$')
+        && isValidId(data.userId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120
+        && data.studentId is string && data.studentId.size() >= 2 && data.studentId.size() <= 40
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 2000
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
+        && isValidCategory(data.category)
+        && isValidSeverity(data.severity)
+        && data.imageDataUrl is string && data.imageDataUrl.size() <= 450000
+        && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'))
+        && (!('aiSuggestion' in data) || isValidAiSuggestion(data.aiSuggestion))
+        && isValidDuplicateMatches(data.duplicateMatches)
+        && isValidPriority(data.priorityScore, data.priorityLabel, data.severity, data.duplicateMatches.size())
+        && isValidStatus(data.status)
+        && data.adminRemarks is string && data.adminRemarks.size() <= 1000
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplaintSummary(data) {
+      return data.keys().hasAll(['complaintId', 'title', 'description', 'location', 'category', 'status', 'isDemo', 'createdAt'])
+        && data.keys().hasOnly(['complaintId', 'title', 'description', 'location', 'category', 'status', 'isDemo', 'createdAt'])
+        && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
+        && data.complaintId.matches('^CE-[0-9]{4}-[0-9]{4,}$')
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 2000
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
+        && isValidCategory(data.category)
+        && isValidStatus(data.status)
+        && data.isDemo is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStatusHistory(data) {
+      return data.keys().hasAll([
+          'complaintDocId', 'complaintId', 'complaintOwnerId',
+          'previousStatus', 'newStatus', 'updatedBy', 'updatedByName',
+          'remark', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintDocId', 'complaintId', 'complaintOwnerId',
+          'previousStatus', 'newStatus', 'updatedBy', 'updatedByName',
+          'remark', 'createdAt'
+        ])
+        && isValidId(data.complaintDocId)
+        && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
+        && isValidId(data.complaintOwnerId)
+        && isValidStatus(data.previousStatus)
+        && isValidStatus(data.newStatus)
+        && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.remark is string && data.remark.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['count', 'updatedAt'])
+        && data.keys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Users collection (PII isolated to owner and admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'student'
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentId'])
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentId', 'role'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Complaints collection (Strictly scoped to owner or admin)
+    match /complaints/{complaintDocId} {
+      allow get: if isSignedIn() && isValidId(complaintDocId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(complaintDocId)
+        && isValidComplaint(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'Pending'
+        && incoming().adminRemarks == ''
+        && existsAfter(/databases/$(database)/documents/complaintSummaries/$(complaintDocId))
+        && (
+          (incoming().userId == request.auth.uid && incoming().isDemo == false) ||
+          isAdmin()
+        );
+      allow update: if isAdmin()
+        && isValidId(complaintDocId)
+        && isValidComplaint(incoming())
+        && incoming().complaintId == existing().complaintId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminRemarks', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
+    }
+
+    // Non-PII Complaint Summaries (For authenticated duplicate detection only)
+    match /complaintSummaries/{complaintDocId} {
+      allow get: if isSignedIn() && isValidId(complaintDocId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(complaintDocId)
+        && isValidComplaintSummary(incoming())
+        && incoming().status == 'Pending'
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/complaints/$(complaintDocId))
+        && (incoming().isDemo == false || isAdmin());
+      allow update: if isAdmin()
+        && isValidId(complaintDocId)
+        && isValidComplaintSummary(incoming())
+        && incoming().complaintId == existing().complaintId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
+    }
+
+    // Status History (Admin-created immutable audit log; readable by complaint owner or admin)
+    match /statusHistory/{historyId} {
+      allow get: if isSignedIn() && isValidId(historyId) && (existing().complaintOwnerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().complaintOwnerId == request.auth.uid || isAdmin());
+      allow create: if isAdmin()
+        && isValidId(historyId)
+        && isValidStatusHistory(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/complaints/$(incoming().complaintDocId));
+      allow update, delete: if false;
+    }
+
+    // Sequence Counter for Human-Readable IDs (Monotonic increment only)
+    match /counters/{counterId} {
+      allow get: if isSignedIn() && counterId == 'complaints';
+      allow list: if false;
+      allow create: if isSignedIn()
+        && counterId == 'complaints'
+        && isValidCounter(incoming())
+        && incoming().count == 1
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && counterId == 'complaints'
+        && isValidCounter(incoming())
+        && incoming().count == existing().count + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
