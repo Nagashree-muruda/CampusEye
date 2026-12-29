@@ -4,7 +4,8 @@ import { AlertCircle, ChevronDown, ChevronUp, Lock, Mail } from 'lucide-react';
 import { PublicLayout } from '../layouts/PublicLayout';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { fetchUserProfile, loginUser } from '../services/authService';
+import { fetchUserProfile, loginUser, logoutUser } from '../services/authService';
+import { getDashboardPathForRole } from '../components/ProtectedRoute';
 
 function mapAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
@@ -56,8 +57,7 @@ export function LoginPage() {
   const [showAdminGuide, setShowAdminGuide] = useState(false);
 
   if (authReady && firebaseUser && profile && !submitting) {
-    const dest = profile.role === 'admin' ? '/admin/dashboard' : '/student/dashboard';
-    return <Navigate to={dest} replace />;
+    return <Navigate to={getDashboardPathForRole(profile.role)} replace />;
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -75,7 +75,14 @@ export function LoginPage() {
       const userProfile = await fetchUserProfile(cred.user.uid);
       if (!userProfile) {
         setErrorMessage(
-          'Signed in, but no user profile document was found in the Firestore users collection for this account. Please register a new student account or create the profile document in Firebase Console.'
+          'Signed in, but no user profile document was found in the Firestore users collection for this account. Please register a new student account or contact your campus administrator.'
+        );
+        return;
+      }
+      if (userProfile.accountStatus === 'inactive') {
+        await logoutUser().catch(() => undefined);
+        setErrorMessage(
+          'Your account has been deactivated by the campus administrator. Please contact the maintenance office.'
         );
         return;
       }
@@ -90,6 +97,11 @@ export function LoginPage() {
         navigate(from && from.startsWith('/admin') ? from : '/admin/dashboard', {
           replace: true,
         });
+      } else if (userProfile.role === 'maintenance') {
+        navigate(
+          from && from.startsWith('/maintenance') ? from : '/maintenance/dashboard',
+          { replace: true }
+        );
       } else {
         navigate(from && from.startsWith('/student') ? from : '/student/dashboard', {
           replace: true,

@@ -8,7 +8,26 @@ export function PublicLayout({ children }: { children: ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const dashboardHref =
-    profile?.role === 'admin' ? '/admin/dashboard' : '/student/dashboard';
+    profile?.role === 'admin'
+      ? '/admin/dashboard'
+      : profile?.role === 'maintenance'
+        ? '/maintenance/dashboard'
+        : '/student/dashboard';
+
+  const ctaHref = firebaseUser
+    ? profile?.role === 'admin'
+      ? '/admin/complaints'
+      : profile?.role === 'maintenance'
+        ? '/maintenance/my-assignments'
+        : '/student/report'
+    : '/student/report';
+
+  const ctaLabel =
+    profile?.role === 'admin'
+      ? 'Review Queue'
+      : profile?.role === 'maintenance'
+        ? 'My Assignments'
+        : 'Report Issue';
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -67,10 +86,10 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           {/* Zone 3: Primary CTA */}
           <div className="flex items-center gap-3 shrink-0">
             <Link
-              to={firebaseUser ? (profile?.role === 'admin' ? '/admin/complaints' : '/student/report') : '/student/report'}
+              to={ctaHref}
               className="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {profile?.role === 'admin' ? 'Review Queue' : 'Report Issue'}
+              {ctaLabel}
             </Link>
             <button
               type="button"
@@ -123,6 +142,13 @@ export function PublicLayout({ children }: { children: ReactNode }) {
                 >
                   Student Registration
                 </Link>
+                <Link
+                  to="/admin/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="block px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Admin Login
+                </Link>
               </>
             )}
           </div>
@@ -135,7 +161,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500">
           <div>
             <p className="font-semibold text-slate-800">
-              CampusEye — Smart Campus Problem Detection & Management System
+              CampusEye — Smart Campus Problem Detection &amp; Management System
             </p>
             <p className="mt-1 leading-relaxed">
               Privacy Notice: Submitted complaint descriptions, campus locations, and compressed maintenance photographs are stored in Cloud Firestore solely for campus maintenance tracking and demonstration purposes.
@@ -146,7 +172,10 @@ export function PublicLayout({ children }: { children: ReactNode }) {
               Track Complaint
             </Link>
             <Link to="/login" className="hover:text-slate-900 whitespace-nowrap">
-              Portal Sign In
+              Student / Staff Login
+            </Link>
+            <Link to="/admin/login" className="font-medium text-slate-700 hover:text-indigo-700 whitespace-nowrap">
+              Admin Login
             </Link>
           </div>
         </div>

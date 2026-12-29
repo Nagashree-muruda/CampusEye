@@ -27,7 +27,8 @@ service cloud.firestore {
       return isSignedIn() && (
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'active') == 'active'
         ) ||
         (
           request.auth.token.email == 'murudanagashree@gmail.com' &&
@@ -36,16 +37,54 @@ service cloud.firestore {
       );
     }
 
+    function isActiveMaintenanceStaff() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'maintenance'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'active') == 'active';
+    }
+
     // 3. Entity Validation Blueprints
+    function isValidDepartment(dept) {
+      return dept in [
+        'Plumbing',
+        'Electrical',
+        'Civil / Road Maintenance',
+        'Sanitation / Housekeeping',
+        'General Maintenance'
+      ];
+    }
+
+    function isValidAccountStatus(st) {
+      return st in ['active', 'inactive'];
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'studentId', 'role', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'studentId', 'role', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'studentId', 'role', 'createdAt',
+          'accountStatus', 'employeeId', 'phone', 'department', 'specialization'
+        ])
         && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
         && data.studentId is string && data.studentId.size() >= 2 && data.studentId.size() <= 40
-        && data.role in ['student', 'admin']
-        && data.createdAt is timestamp;
+        && data.role in ['student', 'admin', 'maintenance']
+        && data.createdAt is timestamp
+        && (!('accountStatus' in data) || isValidAccountStatus(data.accountStatus))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
+        && (
+          data.role != 'maintenance' || (
+            data.keys().hasAll(['employeeId', 'department', 'specialization', 'accountStatus'])
+            && data.employeeId is string && data.employeeId.size() >= 2 && data.employeeId.size() <= 40
+            && isValidDepartment(data.department)
+            && data.specialization is string && data.specialization.size() >= 2 && data.specialization.size() <= 120
+            && isValidAccountStatus(data.accountStatus)
+          )
+        )
+        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 40))
+        && (!('department' in data) || isValidDepartment(data.department))
+        && (!('specialization' in data) || (data.specialization is string && data.specialization.size() <= 120));
     }
 
     function isValidCategory(cat) {
@@ -57,10 +96,10 @@ service cloud.firestore {
     }
 
     function isValidStatus(st) {
-      return st in ['Pending', 'In Progress', 'Resolved'];
+      return st in ['Pending', 'In Progress', 'Awaiting Verification', 'Resolved'];
     }
 
-    function isValidPriority(score, label, severity, matchCount) {
+    function isValidPriorityBracket(score, label) {
       return score is number
         && score >= 0 && score <= 100
         && (
@@ -68,7 +107,11 @@ service cloud.firestore {
           (score >= 30 && score < 60 && label == 'Medium') ||
           (score >= 60 && score < 80 && label == 'High') ||
           (score >= 80 && label == 'Critical')
-        )
+        );
+    }
+
+    function isValidPriority(score, label, severity, matchCount) {
+      return isValidPriorityBracket(score, label)
         && (
           (severity == 'Low' && score >= 10 && score <= 10 + (matchCount * 5)) ||
           (severity == 'Medium' && score >= 30 && score <= 30 + (matchCount * 5)) ||
@@ -108,7 +151,7 @@ service cloud.firestore {
         );
     }
 
-    function isValidComplaint(data) {
+    function isValidComplaintBase(data) {
       return data.keys().hasAll([
           'complaintId', 'userId', 'studentName', 'studentId', 'title',
           'description', 'location', 'category', 'severity', 'imageDataUrl',
@@ -119,7 +162,9 @@ service cloud.firestore {
           'complaintId', 'userId', 'studentName', 'studentId', 'title',
           'description', 'location', 'category', 'severity', 'imageDataUrl',
           'aiSuggestion', 'duplicateMatches', 'priorityScore', 'priorityLabel',
-          'status', 'adminRemarks', 'isDemo', 'createdAt', 'updatedAt'
+          'priorityOverrideReason', 'status', 'adminRemarks', 'staffRemarks',
+          'assignedStaffId', 'assignedStaffName', 'assignedBy', 'assignedAt',
+          'acceptedAt', 'latestReportId', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
         && data.complaintId.matches('^CE-[0-9]{4}-[0-9]{4,}$')
@@ -135,9 +180,17 @@ service cloud.firestore {
         && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'))
         && (!('aiSuggestion' in data) || isValidAiSuggestion(data.aiSuggestion))
         && isValidDuplicateMatches(data.duplicateMatches)
-        && isValidPriority(data.priorityScore, data.priorityLabel, data.severity, data.duplicateMatches.size())
+        && isValidPriorityBracket(data.priorityScore, data.priorityLabel)
         && isValidStatus(data.status)
         && data.adminRemarks is string && data.adminRemarks.size() <= 1000
+        && (!('staffRemarks' in data) || (data.staffRemarks is string && data.staffRemarks.size() <= 1000))
+        && (!('priorityOverrideReason' in data) || (data.priorityOverrideReason is string && data.priorityOverrideReason.size() <= 1000))
+        && (!('assignedStaffId' in data) || data.assignedStaffId == '' || isValidId(data.assignedStaffId))
+        && (!('assignedStaffName' in data) || (data.assignedStaffName is string && data.assignedStaffName.size() <= 120))
+        && (!('assignedBy' in data) || data.assignedBy == '' || isValidId(data.assignedBy))
+        && (!('assignedAt' in data) || data.assignedAt == null || data.assignedAt is timestamp)
+        && (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp)
+        && (!('latestReportId' in data) || data.latestReportId == '' || isValidId(data.latestReportId))
         && data.isDemo is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -166,7 +219,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'complaintDocId', 'complaintId', 'complaintOwnerId',
           'previousStatus', 'newStatus', 'updatedBy', 'updatedByName',
-          'remark', 'createdAt'
+          'updatedByRole', 'assignedStaffId', 'remark', 'createdAt'
         ])
         && isValidId(data.complaintDocId)
         && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
@@ -175,7 +228,65 @@ service cloud.firestore {
         && isValidStatus(data.newStatus)
         && isValidId(data.updatedBy)
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && (!('updatedByRole' in data) || data.updatedByRole in ['student', 'admin', 'maintenance'])
+        && (!('assignedStaffId' in data) || data.assignedStaffId == '' || isValidId(data.assignedStaffId))
         && data.remark is string && data.remark.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidResolutionReport(data) {
+      return data.keys().hasAll([
+          'complaintDocId', 'complaintId', 'complaintOwnerId',
+          'staffId', 'staffName', 'staffDepartment', 'workDescription',
+          'completionImageDataUrl', 'verificationStatus', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintDocId', 'complaintId', 'complaintOwnerId',
+          'staffId', 'staffName', 'staffDepartment', 'workDescription',
+          'completionImageDataUrl', 'verificationStatus', 'verifiedBy',
+          'verifiedByName', 'verificationRemarks', 'submittedAt', 'verifiedAt'
+        ])
+        && isValidId(data.complaintDocId)
+        && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
+        && isValidId(data.complaintOwnerId)
+        && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() >= 2 && data.staffName.size() <= 120
+        && data.staffDepartment is string && data.staffDepartment.size() >= 2 && data.staffDepartment.size() <= 80
+        && data.workDescription is string && data.workDescription.size() >= 10 && data.workDescription.size() <= 2000
+        && data.completionImageDataUrl is string && data.completionImageDataUrl.size() <= 450000
+        && (data.completionImageDataUrl == '' || data.completionImageDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'))
+        && data.verificationStatus in ['Pending Verification', 'Approved', 'Rejected']
+        && (!('verifiedBy' in data) || data.verifiedBy == '' || isValidId(data.verifiedBy))
+        && (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 120))
+        && (!('verificationRemarks' in data) || (data.verificationRemarks is string && data.verificationRemarks.size() <= 1000))
+        && data.submittedAt is timestamp
+        && (!('verifiedAt' in data) || data.verifiedAt == null || data.verifiedAt is timestamp);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'recipientId', 'recipientRole', 'senderId', 'senderName',
+          'type', 'title', 'message', 'isRead', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId', 'recipientRole', 'senderId', 'senderName',
+          'type', 'title', 'message', 'complaintDocId', 'complaintId',
+          'isRead', 'createdAt'
+        ])
+        && data.recipientId is string && data.recipientId.size() <= 128
+        && data.recipientRole in ['student', 'admin', 'maintenance']
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.type in [
+          'complaint_submitted', 'complaint_assigned', 'assignment_changed',
+          'work_started', 'status_changed', 'report_submitted',
+          'report_approved', 'report_rejected', 'info_requested', 'overdue_alert'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('complaintDocId' in data) || data.complaintDocId == '' || isValidId(data.complaintDocId))
+        && (!('complaintId' in data) || (data.complaintId is string && data.complaintId.size() <= 32))
+        && data.isRead is bool
         && data.createdAt is timestamp;
     }
 
@@ -195,11 +306,20 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isSignedIn()
         && isValidId(userId)
-        && request.auth.uid == userId
         && isValidUserProfile(incoming())
-        && incoming().uid == request.auth.uid
-        && incoming().role == 'student'
-        && incoming().createdAt == request.time;
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && (
+          (
+            request.auth.uid == userId
+            && incoming().role == 'student'
+            && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
+          ) ||
+          (
+            isAdmin()
+            && incoming().role in ['maintenance', 'admin']
+          )
+        );
       allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming())
@@ -210,40 +330,81 @@ service cloud.firestore {
           (
             request.auth.uid == userId
             && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentId'])
+            && incoming().get('accountStatus', 'active') == existing().get('accountStatus', 'active')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentId', 'phone'])
           ) ||
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentId', 'role'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'studentId', 'role', 'accountStatus',
+              'employeeId', 'phone', 'department', 'specialization'
+            ])
           )
         );
       allow delete: if false;
     }
 
-    // Complaints collection (Strictly scoped to owner or admin)
+    // Complaints collection (Owner, assigned active maintenance staff, or admin)
     match /complaints/{complaintDocId} {
-      allow get: if isSignedIn() && isValidId(complaintDocId) && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(complaintDocId) && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        (isActiveMaintenanceStaff() && existing().assignedStaffId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        (isActiveMaintenanceStaff() && existing().assignedStaffId == request.auth.uid)
+      );
       allow create: if isSignedIn()
         && isValidId(complaintDocId)
-        && isValidComplaint(incoming())
+        && isValidComplaintBase(incoming())
+        && isValidPriority(incoming().priorityScore, incoming().priorityLabel, incoming().severity, incoming().duplicateMatches.size())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && incoming().status == 'Pending'
         && incoming().adminRemarks == ''
+        && (!('assignedStaffId' in incoming()) || incoming().assignedStaffId == '')
         && existsAfter(/databases/$(database)/documents/complaintSummaries/$(complaintDocId))
         && (
           (incoming().userId == request.auth.uid && incoming().isDemo == false) ||
           isAdmin()
         );
-      allow update: if isAdmin()
+      allow update: if isSignedIn()
         && isValidId(complaintDocId)
-        && isValidComplaint(incoming())
+        && isValidComplaintBase(incoming())
         && incoming().complaintId == existing().complaintId
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminRemarks', 'updatedAt']);
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'adminRemarks', 'updatedAt',
+              'assignedStaffId', 'assignedStaffName', 'assignedBy', 'assignedAt',
+              'priorityScore', 'priorityLabel', 'priorityOverrideReason', 'latestReportId'
+            ])
+          ) ||
+          (
+            isActiveMaintenanceStaff()
+            && existing().assignedStaffId == request.auth.uid
+            && existing().status != 'Resolved'
+            && incoming().status in ['Pending', 'In Progress', 'Awaiting Verification']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'acceptedAt', 'staffRemarks', 'latestReportId', 'updatedAt'
+            ])
+            && (
+              incoming().status != 'Awaiting Verification' ||
+              (
+                'latestReportId' in incoming()
+                && incoming().latestReportId is string
+                && incoming().latestReportId.size() > 0
+                && existsAfter(/databases/$(database)/documents/resolutionReports/$(incoming().latestReportId))
+              )
+            )
+          )
+        );
       allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
     }
 
@@ -258,26 +419,125 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && existsAfter(/databases/$(database)/documents/complaints/$(complaintDocId))
         && (incoming().isDemo == false || isAdmin());
-      allow update: if isAdmin()
+      allow update: if isSignedIn()
         && isValidId(complaintDocId)
         && isValidComplaintSummary(incoming())
         && incoming().complaintId == existing().complaintId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && (
+          isAdmin() ||
+          (
+            isActiveMaintenanceStaff()
+            && existing().status != 'Resolved'
+            && incoming().status in ['In Progress', 'Awaiting Verification']
+            && get(/databases/$(database)/documents/complaints/$(complaintDocId)).data.assignedStaffId == request.auth.uid
+          )
+        );
       allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
     }
 
-    // Status History (Admin-created immutable audit log; readable by complaint owner or admin)
+    // Status History (Immutable audit log; readable by complaint owner, assigned staff, or admin)
     match /statusHistory/{historyId} {
-      allow get: if isSignedIn() && isValidId(historyId) && (existing().complaintOwnerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().complaintOwnerId == request.auth.uid || isAdmin());
-      allow create: if isAdmin()
+      allow get: if isSignedIn() && isValidId(historyId) && (
+        existing().complaintOwnerId == request.auth.uid ||
+        isAdmin() ||
+        (isActiveMaintenanceStaff() && existing().assignedStaffId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().complaintOwnerId == request.auth.uid ||
+        isAdmin() ||
+        (isActiveMaintenanceStaff() && existing().assignedStaffId == request.auth.uid)
+      );
+      allow create: if isSignedIn()
         && isValidId(historyId)
         && isValidStatusHistory(incoming())
         && incoming().updatedBy == request.auth.uid
         && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/complaints/$(incoming().complaintDocId));
+        && exists(/databases/$(database)/documents/complaints/$(incoming().complaintDocId))
+        && (
+          isAdmin() ||
+          (
+            isActiveMaintenanceStaff()
+            && incoming().updatedByRole == 'maintenance'
+            && incoming().newStatus in ['Pending', 'In Progress', 'Awaiting Verification']
+            && incoming().assignedStaffId == request.auth.uid
+            && get(/databases/$(database)/documents/complaints/$(incoming().complaintDocId)).data.assignedStaffId == request.auth.uid
+          )
+        );
       allow update, delete: if false;
+    }
+
+    // Resolution Reports (Submitted by assigned staff; verified only by admin; visible to owner, staff, admin)
+    match /resolutionReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (
+        isAdmin() ||
+        existing().staffId == request.auth.uid ||
+        existing().complaintOwnerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        existing().staffId == request.auth.uid ||
+        existing().complaintOwnerId == request.auth.uid
+      );
+      allow create: if isActiveMaintenanceStaff()
+        && isValidId(reportId)
+        && isValidResolutionReport(incoming())
+        && incoming().staffId == request.auth.uid
+        && incoming().verificationStatus == 'Pending Verification'
+        && incoming().submittedAt == request.time
+        && exists(/databases/$(database)/documents/complaints/$(incoming().complaintDocId))
+        && get(/databases/$(database)/documents/complaints/$(incoming().complaintDocId)).data.assignedStaffId == request.auth.uid
+        && incoming().complaintOwnerId == get(/databases/$(database)/documents/complaints/$(incoming().complaintDocId)).data.userId;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidResolutionReport(incoming())
+        && incoming().complaintDocId == existing().complaintDocId
+        && incoming().staffId == existing().staffId
+        && incoming().complaintOwnerId == existing().complaintOwnerId
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().verificationStatus in ['Approved', 'Rejected']
+        && incoming().verifiedBy == request.auth.uid
+        && incoming().verifiedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verificationStatus', 'verifiedBy', 'verifiedByName', 'verificationRemarks', 'verifiedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // In-App Notifications (No paid SMS/email APIs)
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        existing().recipientId == request.auth.uid ||
+        (existing().recipientRole == 'admin' && isAdmin())
+      );
+      allow list: if isSignedIn() && (
+        existing().recipientId == request.auth.uid ||
+        (existing().recipientRole == 'admin' && isAdmin())
+      );
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().isRead == false
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          incoming().recipientRole == 'admin' ||
+          (isActiveMaintenanceStaff() && incoming().recipientRole == 'student')
+        );
+      allow update: if isSignedIn()
+        && isValidId(notificationId)
+        && (
+          existing().recipientId == request.auth.uid ||
+          (existing().recipientRole == 'admin' && isAdmin())
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        && incoming().isRead is bool;
+      allow delete: if isSignedIn() && isValidId(notificationId) && (
+        existing().recipientId == request.auth.uid ||
+        (existing().recipientRole == 'admin' && isAdmin())
+      );
     }
 
     // Sequence Counter for Human-Readable IDs (Monotonic increment only)

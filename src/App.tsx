@@ -7,12 +7,18 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
+import { AdminAddStaffPage } from './pages/AdminAddStaffPage';
 import { AdminAnalyticsPage } from './pages/AdminAnalyticsPage';
 import { AdminComplaintsPage } from './pages/AdminComplaintsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
+import { AdminStaffPage } from './pages/AdminStaffPage';
 import { ComplaintDetailPage } from './pages/ComplaintDetailPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
+import { MaintenanceAssignmentsPage } from './pages/MaintenanceAssignmentsPage';
+import { MaintenanceComplaintDetailPage } from './pages/MaintenanceComplaintDetailPage';
+import { MaintenanceDashboardPage } from './pages/MaintenanceDashboardPage';
 import { MyComplaintsPage } from './pages/MyComplaintsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportComplaintPage } from './pages/ReportComplaintPage';
@@ -29,6 +35,7 @@ export default function App() {
               {/* Public Routes */}
               <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/admin/login" element={<AdminLoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/track" element={<TrackComplaintPage />} />
 
@@ -92,10 +99,52 @@ export default function App() {
                 }
               />
               <Route
+                path="/admin/staff"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <AdminStaffPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/staff/add"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <AdminAddStaffPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/admin/analytics"
                 element={
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AdminAnalyticsPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Maintenance Staff Routes */}
+              <Route
+                path="/maintenance/dashboard"
+                element={
+                  <ProtectedRoute allowedRoles={['maintenance']}>
+                    <MaintenanceDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/maintenance/my-assignments"
+                element={
+                  <ProtectedRoute allowedRoles={['maintenance']}>
+                    <MaintenanceAssignmentsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/maintenance/complaint/:id"
+                element={
+                  <ProtectedRoute allowedRoles={['maintenance']}>
+                    <MaintenanceComplaintDetailPage />
                   </ProtectedRoute>
                 }
               />

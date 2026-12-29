@@ -9,6 +9,12 @@ interface ProtectedRouteProps {
   allowedRoles?: UserRole[];
 }
 
+export function getDashboardPathForRole(role: UserRole): string {
+  if (role === 'admin') return '/admin/dashboard';
+  if (role === 'maintenance') return '/maintenance/dashboard';
+  return '/student/dashboard';
+}
+
 export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) {
   const { firebaseUser, profile, authReady, profileLoading } = useAuth();
   const location = useLocation();
@@ -18,12 +24,16 @@ export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) 
   }
 
   if (!firebaseUser || !profile) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    const loginPath = location.pathname.startsWith('/admin') ? '/admin/login' : '/login';
+    return <Navigate to={loginPath} state={{ from: location.pathname }} replace />;
+  }
+
+  if (profile.accountStatus === 'inactive') {
+    return <Navigate to="/login" replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(profile.role)) {
-    const fallback = profile.role === 'admin' ? '/admin/dashboard' : '/student/dashboard';
-    return <Navigate to={fallback} replace />;
+    return <Navigate to={getDashboardPathForRole(profile.role)} replace />;
   }
 
   return <>{children}</>;

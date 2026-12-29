@@ -9,11 +9,14 @@ import {
   Menu,
   Search,
   ShieldCheck,
+  Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { NotificationBell } from '../components/NotificationBell';
 
 interface DashboardLayoutProps {
   title: string;
@@ -36,20 +39,28 @@ export function DashboardLayout({
   const [signingOut, setSigningOut] = useState(false);
 
   const isAdmin = profile?.role === 'admin';
+  const isMaintenance = profile?.role === 'maintenance';
 
   const navItems = isAdmin
     ? [
         { to: '/admin/dashboard', label: 'Overview', icon: LayoutDashboard },
         { to: '/admin/complaints', label: 'All Complaints', icon: ClipboardList },
+        { to: '/admin/staff', label: 'Maintenance Staff', icon: Users },
         { to: '/admin/analytics', label: 'Analytics', icon: BarChart3 },
         { to: '/track', label: 'Lookup by ID', icon: Search },
       ]
-    : [
-        { to: '/student/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { to: '/student/report', label: 'Report Problem', icon: FilePlus2 },
-        { to: '/student/my-complaints', label: 'My Complaints', icon: ClipboardList },
-        { to: '/track', label: 'Track by ID', icon: Search },
-      ];
+    : isMaintenance
+      ? [
+          { to: '/maintenance/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { to: '/maintenance/my-assignments', label: 'My Assignments', icon: Wrench },
+          { to: '/track', label: 'Lookup Assigned ID', icon: Search },
+        ]
+      : [
+          { to: '/student/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { to: '/student/report', label: 'Report Problem', icon: FilePlus2 },
+          { to: '/student/my-complaints', label: 'My Complaints', icon: ClipboardList },
+          { to: '/track', label: 'Track by ID', icon: Search },
+        ];
 
   const handleLogout = async () => {
     setSigningOut(true);
@@ -60,7 +71,7 @@ export function DashboardLayout({
         description: 'Your session has been closed securely.',
         variant: 'info',
       });
-      navigate('/login');
+      navigate(isAdmin ? '/admin/login' : '/login');
     } catch {
       showToast({
         title: 'Sign out failed',
@@ -72,6 +83,18 @@ export function DashboardLayout({
       setConfirmLogout(false);
     }
   };
+
+  const portalLabel = isAdmin
+    ? 'Administrator Portal'
+    : isMaintenance
+      ? 'Maintenance Portal'
+      : 'Student Portal';
+
+  const portalSubId = isAdmin
+    ? profile?.email
+    : isMaintenance
+      ? `${profile?.employeeId || profile?.studentId} · ${profile?.department || 'Maintenance'}`
+      : profile?.studentId;
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-slate-900 text-slate-100">
@@ -93,14 +116,12 @@ export function DashboardLayout({
       </div>
 
       <div className="px-4 py-4 border-b border-slate-800">
-        <p className="text-xs font-medium text-slate-400">
-          {isAdmin ? 'Administrator Portal' : 'Student Portal'}
-        </p>
+        <p className="text-xs font-medium text-slate-400">{portalLabel}</p>
         <p className="mt-1 text-sm font-semibold text-white truncate">
           {profile?.fullName || 'Campus User'}
         </p>
         <p className="mt-0.5 text-xs text-slate-400 font-mono truncate">
-          {isAdmin ? profile?.email : profile?.studentId}
+          {portalSubId}
         </p>
       </div>
 
@@ -132,6 +153,11 @@ export function DashboardLayout({
           <div className="px-3 py-2 rounded-lg bg-slate-800/70 text-xs text-slate-300 flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-indigo-400 shrink-0" aria-hidden="true" />
             <span className="truncate">Verified Admin Role</span>
+          </div>
+        ) : isMaintenance ? (
+          <div className="px-3 py-2 rounded-lg bg-slate-800/70 text-xs text-slate-300 flex items-center gap-2">
+            <Wrench className="h-4 w-4 text-sky-400 shrink-0" aria-hidden="true" />
+            <span className="truncate">Active Staff Account</span>
           </div>
         ) : null}
         <button
@@ -188,9 +214,10 @@ export function DashboardLayout({
             </div>
           </div>
 
-          {actions ? (
-            <div className="flex items-center gap-2 shrink-0">{actions}</div>
-          ) : null}
+          <div className="flex items-center gap-2 shrink-0">
+            <NotificationBell />
+            {actions ? actions : null}
+          </div>
         </header>
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-7xl w-full mx-auto">
@@ -201,7 +228,7 @@ export function DashboardLayout({
       <ConfirmDialog
         open={confirmLogout}
         title="Sign out of CampusEye?"
-        description="You will need to sign in again with your email and password to access your dashboard or submit complaints."
+        description="You will need to sign in again with your email and password to access your dashboard."
         confirmLabel="Sign Out"
         onConfirm={handleLogout}
         onCancel={() => setConfirmLogout(false)}

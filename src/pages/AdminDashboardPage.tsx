@@ -1,51 +1,70 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Database,
   Layers,
   Trash2,
+  UserPlus,
+  Users,
   Wrench,
 } from 'lucide-react';
 import { DashboardLayout } from '../layouts/DashboardLayout';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import {
+  assignStaffToComplaint,
   clearDemoComplaints,
   fetchAllComplaints,
   seedDemoComplaints,
 } from '../services/complaintService';
-import type { Complaint } from '../types';
+import {
+  computeStaffWorkloadMap,
+  fetchAllMaintenanceStaff,
+} from '../services/staffService';
+import { getOverduePendingComplaints } from '../services/notificationService';
+import type { Complaint, UserProfile } from '../types';
 import { formatDateShort, formatShortCategory } from '../utils/formatters';
 import { SeverityLabel, StatusLabel } from '../components/StatusIndicator';
 import { EmptyState } from '../components/EmptyState';
 import { TableSkeleton } from '../components/LoadingSkeleton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { AssignStaffDialog } from '../components/AssignStaffDialog';
 
 export function AdminDashboardPage() {
   const { profile } = useAuth();
   const { showToast } = useToast();
 
   const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [staffList, setStaffList] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [seedDialogOpen, setSeedDialogOpen] = useState(false);
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
 
-  const loadComplaints = useCallback(async () => {
+  // Quick assignment modal
+  const [assignTarget, setAssignTarget] = useState<Complaint | null>(null);
+  const [assigning, setAssigning] = useState(false);
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const rows = await fetchAllComplaints(250);
+      const [rows, staff] = await Promise.all([
+        fetchAllComplaints(250),
+        fetchAllMaintenanceStaff(),
+      ]);
       setComplaints(rows);
+      setStaffList(staff);
     } catch (err) {
       setLoadError(
-        err instanceof Error ? err.message : 'Failed to load campus complaints.'
+        err instanceof Error ? err.message : 'Failed to load campus operations data.'
       );
     } finally {
       setLoading(false);
@@ -53,21 +72,42 @@ export function AdminDashboardPage() {
   }, []);
 
   useEffect(() => {
-    void loadComplaints();
-  }, [loadComplaints]);
+    void loadData();
+  }, [loadData]);
+
+  const workloadMap = useMemo(() => computeStaffWorkloadMap(complaints), [complaints]);
+  const overduePending = useMemo(
+    () => getOverduePendingComplaints(complaints),
+    [complaints]
+  );
 
   const total = complaints.length;
   const pending = complaints.filter((c) => c.status === 'Pending').length;
   const inProgress = complaints.filter((c) => c.status === 'In Progress').length;
+  const awaitingVerification = complaints.filter(
+    (c) => c.status === 'Awaiting Verification'
+  ).length;
   const resolved = complaints.filter((c) => c.status === 'Resolved').length;
-  const highPriority = complaints.filter((c) => c.priorityLabel === 'High').length;
-  const criticalPriority = complaints.filter((c) => c.priorityLabel === 'Critical').length;
+  const unassigned = complaints.filter(
+    (c) => !c.assignedStaffId && c.status !== 'Resolved'
+  ).length;
+  const highAndCritical = complaints.filter(
+    (c) => c.priorityLabel === 'High' || c.priorityLabel === 'Critical'
+  ).length;
   const demoCount = complaints.filter((c) => c.isDemo).length;
 
   const urgentQueue = [...complaints]
     .filter((c) => c.status !== 'Resolved')
-    .sort((a, b) => b.priorityScore - a.priorityScore)
-    .slice(0, 6);
+    .sort((a, b) => {
+      if (a.status === 'Awaiting Verification' && b.status !== 'Awaiting Verification') {
+        return -1;
+      }
+      if (b.status === 'Awaiting Verification' && a.status !== 'Awaiting Verification') {
+        return 1;
+      }
+      return b.priorityScore - a.priorityScore;
+    })
+    .slice(0, 8);
 
   const handleSeedDemo = async () => {
     if (!profile) return;
@@ -80,7 +120,7 @@ export function AdminDashboardPage() {
         variant: 'success',
       });
       setSeedDialogOpen(false);
-      await loadComplaints();
+      await loadData();
     } catch (err) {
       showToast({
         title: 'Demo seed failed',
@@ -101,7 +141,7 @@ export function AdminDashboardPage() {
         variant: 'info',
       });
       setClearDialogOpen(false);
-      await loadComplaints();
+      await loadData();
     } catch (err) {
       showToast({
         title: 'Failed to clear demo records',
@@ -110,6 +150,34 @@ export function AdminDashboardPage() {
       });
     } finally {
       setDemoBusy(false);
+    }
+  };
+
+  const handleQuickAssign = async (staff: UserProfile, remark: string) => {
+    if (!assignTarget || !profile) return;
+    setAssigning(true);
+    try {
+      await assignStaffToComplaint({
+        complaint: assignTarget,
+        staff,
+        admin: profile,
+        remark,
+      });
+      showToast({
+        title: 'Staff assigned',
+        description: `${assignTarget.complaintId} assigned to ${staff.fullName}.`,
+        variant: 'success',
+      });
+      setAssignTarget(null);
+      await loadData();
+    } catch (err) {
+      showToast({
+        title: 'Assignment failed',
+        description: err instanceof Error ? err.message : 'Unable to assign staff.',
+        variant: 'error',
+      });
+    } finally {
+      setAssigning(false);
     }
   };
 
@@ -122,19 +190,19 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setSeedDialogOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Database className="h-3.5 w-3.5" aria-hidden="true" />
-            Add Demo Data
+            Add Demo
           </button>
           {demoCount > 0 ? (
             <button
               type="button"
               onClick={() => setClearDialogOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Clear Demo ({demoCount})
+              Clear ({demoCount})
             </button>
           ) : null}
           <Link
@@ -147,8 +215,54 @@ export function AdminDashboardPage() {
         </div>
       }
     >
-      {/* 6 Required Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+      {/* Overdue Alert Banner */}
+      {!loading && overduePending.length > 0 ? (
+        <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-amber-900">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                {overduePending.length} complaint{overduePending.length === 1 ? ' has' : 's have'} been Pending for over 48 hours
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Review and assign maintenance staff to prevent resolution delays.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/admin/complaints"
+            className="text-xs font-semibold text-amber-900 underline underline-offset-4 whitespace-nowrap"
+          >
+            Review Pending &rarr;
+          </Link>
+        </div>
+      ) : null}
+
+      {/* Awaiting Verification Banner */}
+      {!loading && awaitingVerification > 0 ? (
+        <div className="mb-6 rounded-xl border border-sky-200 bg-sky-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-sky-900">
+            <ClipboardCheck className="h-5 w-5 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                {awaitingVerification} completion report{awaitingVerification === 1 ? ' awaits' : 's await'} your verification
+              </p>
+              <p className="text-xs text-sky-800 mt-0.5">
+                Inspect completion photos and approve or reject before marking Resolved.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/admin/complaints"
+            className="text-xs font-semibold text-sky-900 underline underline-offset-4 whitespace-nowrap"
+          >
+            Verify Now &rarr;
+          </Link>
+        </div>
+      ) : null}
+
+      {/* 7 Required Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         <div className="rounded-xl bg-white border border-slate-200 p-4">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-xs font-medium">Total</span>
@@ -191,21 +305,34 @@ export function AdminDashboardPage() {
 
         <div className="rounded-xl bg-white border border-slate-200 p-4">
           <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-medium">High Priority</span>
-            <AlertTriangle className="h-4 w-4 text-orange-600" aria-hidden="true" />
+            <span className="text-xs font-medium">Unassigned</span>
+            <UserPlus className="h-4 w-4 text-orange-600" aria-hidden="true" />
           </div>
           <p className="mt-2 text-2xl font-bold text-orange-700 tabular-nums font-display">
-            {loading ? '—' : highPriority}
+            {loading ? '—' : unassigned}
           </p>
         </div>
 
+        <Link
+          to="/admin/staff"
+          className="rounded-xl bg-white border border-slate-200 p-4 hover:border-indigo-300 transition-colors"
+        >
+          <div className="flex items-center justify-between text-slate-500">
+            <span className="text-xs font-medium">Staff</span>
+            <Users className="h-4 w-4 text-sky-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums font-display">
+            {loading ? '—' : staffList.length}
+          </p>
+        </Link>
+
         <div className="rounded-xl bg-white border border-slate-200 p-4">
           <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-medium">Critical</span>
+            <span className="text-xs font-medium">High / Crit.</span>
             <AlertOctagon className="h-4 w-4 text-rose-600" aria-hidden="true" />
           </div>
           <p className="mt-2 text-2xl font-bold text-rose-700 tabular-nums font-display">
-            {loading ? '—' : criticalPriority}
+            {loading ? '—' : highAndCritical}
           </p>
         </div>
       </div>
@@ -215,18 +342,20 @@ export function AdminDashboardPage() {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 font-display">
-              Active Priority Queue
+              Active Priority &amp; Verification Queue
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unresolved complaints ordered by transparent priority score.
+              Reports awaiting verification appear first, followed by highest priority score.
             </p>
           </div>
-          <Link
-            to="/admin/analytics"
-            className="text-xs sm:text-sm font-semibold text-indigo-700 hover:text-indigo-800"
-          >
-            View Analytics &rarr;
-          </Link>
+          <div className="flex items-center gap-4 text-xs sm:text-sm font-semibold">
+            <Link to="/admin/staff" className="text-slate-700 hover:text-indigo-700">
+              Manage Staff
+            </Link>
+            <Link to="/admin/analytics" className="text-indigo-700 hover:text-indigo-800">
+              View Analytics &rarr;
+            </Link>
+          </div>
         </div>
 
         {loadError ? (
@@ -250,8 +379,9 @@ export function AdminDashboardPage() {
                     <th className="py-3 px-4">Issue &amp; Location</th>
                     <th className="py-3 px-4 hidden md:table-cell">Category</th>
                     <th className="py-3 px-4">Priority</th>
+                    <th className="py-3 px-4 hidden lg:table-cell">Assigned Staff</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 hidden lg:table-cell text-right">Submitted</th>
+                    <th className="py-3 px-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
@@ -278,7 +408,7 @@ export function AdminDashboardPage() {
                           {item.title}
                         </Link>
                         <p className="text-xs text-slate-500">
-                          {item.location} · {item.studentName}
+                          {item.location} · {formatDateShort(item.createdAt)}
                         </p>
                       </td>
                       <td className="py-3 px-4 hidden md:table-cell text-xs text-slate-600 whitespace-nowrap">
@@ -287,11 +417,35 @@ export function AdminDashboardPage() {
                       <td className="py-3 px-4 whitespace-nowrap">
                         <SeverityLabel severity={item.priorityLabel} score={item.priorityScore} />
                       </td>
+                      <td className="py-3 px-4 hidden lg:table-cell text-xs text-slate-600 whitespace-nowrap">
+                        {item.assignedStaffName ? (
+                          <span className="font-medium text-slate-800">
+                            {item.assignedStaffName}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Unassigned</span>
+                        )}
+                      </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <StatusLabel status={item.status} />
                       </td>
-                      <td className="py-3 px-4 hidden lg:table-cell text-xs text-slate-500 text-right tabular-nums whitespace-nowrap">
-                        {formatDateShort(item.createdAt)}
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        {item.status === 'Awaiting Verification' ? (
+                          <Link
+                            to={`/admin/complaint/${item.id}`}
+                            className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg"
+                          >
+                            Verify
+                          </Link>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setAssignTarget(item)}
+                            className="inline-flex items-center px-2.5 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg"
+                          >
+                            {item.assignedStaffId ? 'Reassign' : 'Assign'}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -301,6 +455,16 @@ export function AdminDashboardPage() {
           </div>
         )}
       </section>
+
+      <AssignStaffDialog
+        open={Boolean(assignTarget)}
+        complaint={assignTarget}
+        staffList={staffList}
+        workloadMap={workloadMap}
+        submitting={assigning}
+        onAssign={handleQuickAssign}
+        onClose={() => setAssignTarget(null)}
+      />
 
       <ConfirmDialog
         open={seedDialogOpen}

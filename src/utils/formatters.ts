@@ -4,8 +4,35 @@ import type {
   ComplaintCategory,
   ComplaintSeverity,
   ComplaintStatus,
+  MaintenanceDepartment,
   PriorityLabel,
+  VerificationStatus,
 } from '../types';
+
+export const DEPARTMENTS: MaintenanceDepartment[] = [
+  'Plumbing',
+  'Electrical',
+  'Civil / Road Maintenance',
+  'Sanitation / Housekeeping',
+  'General Maintenance',
+];
+
+export function suggestDepartmentsForCategory(
+  category: ComplaintCategory
+): MaintenanceDepartment[] {
+  switch (category) {
+    case 'water_leakage':
+      return ['Plumbing'];
+    case 'pothole':
+      return ['Civil / Road Maintenance'];
+    case 'garbage':
+      return ['Sanitation / Housekeeping'];
+    case 'damaged_equipment':
+      return ['Electrical', 'General Maintenance'];
+    default:
+      return ['General Maintenance'];
+  }
+}
 
 export const CATEGORY_OPTIONS: { value: ComplaintCategory; label: string; shortLabel: string; hint: string }[] = [
   {
@@ -110,8 +137,21 @@ export function getStatusAccent(status: ComplaintStatus): string {
       return 'text-amber-700 bg-amber-50 border-amber-200';
     case 'In Progress':
       return 'text-indigo-700 bg-indigo-50 border-indigo-200';
+    case 'Awaiting Verification':
+      return 'text-sky-700 bg-sky-50 border-sky-200';
     case 'Resolved':
       return 'text-emerald-700 bg-emerald-50 border-emerald-200';
+  }
+}
+
+export function getVerificationAccent(status: VerificationStatus): string {
+  switch (status) {
+    case 'Pending Verification':
+      return 'text-sky-700 bg-sky-50 border-sky-200';
+    case 'Approved':
+      return 'text-emerald-700 bg-emerald-50 border-emerald-200';
+    case 'Rejected':
+      return 'text-rose-700 bg-rose-50 border-rose-200';
   }
 }
 
@@ -126,4 +166,11 @@ export function getSeverityAccent(severity: ComplaintSeverity | PriorityLabel): 
     case 'Critical':
       return 'text-rose-700 bg-rose-50 border-rose-200';
   }
+}
+
+export function getPriorityLabelForScore(score: number): PriorityLabel {
+  if (score >= 80) return 'Critical';
+  if (score >= 60) return 'High';
+  if (score >= 30) return 'Medium';
+  return 'Low';
 }

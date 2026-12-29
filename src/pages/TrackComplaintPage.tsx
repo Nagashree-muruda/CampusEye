@@ -65,7 +65,7 @@ export function TrackComplaintPage() {
                     Authentication required for complaint privacy
                   </h2>
                   <p className="mt-1 text-sm text-slate-600 leading-relaxed">
-                    To protect student identities, USN numbers, and uploaded photographs, complaint tracking is restricted to signed-in account holders. Students can view their own complaints, and administrators can inspect all campus records.
+                    To protect student identities, USN numbers, and uploaded photographs, complaint tracking is restricted to signed-in account holders. Students view their own complaints, maintenance staff view assigned complaints, and administrators inspect all campus records.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center gap-3">
                     <Link
@@ -124,7 +124,7 @@ export function TrackComplaintPage() {
                   <span className="font-mono font-semibold text-slate-900">
                     {complaintIdInput.trim().toUpperCase()}
                   </span>
-                  . Students can only look up complaints they submitted.
+                  . Students can only look up complaints they submitted, and maintenance staff can only look up complaints assigned to them.
                 </div>
               ) : null}
 
@@ -156,7 +156,9 @@ export function TrackComplaintPage() {
                         navigate(
                           profile?.role === 'admin'
                             ? `/admin/complaint/${result.id}`
-                            : `/student/complaint/${result.id}`
+                            : profile?.role === 'maintenance'
+                              ? `/maintenance/complaint/${result.id}`
+                              : `/student/complaint/${result.id}`
                         )
                       }
                       className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-700 hover:text-indigo-800"

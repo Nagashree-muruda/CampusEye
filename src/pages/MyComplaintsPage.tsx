@@ -86,7 +86,7 @@ export function MyComplaintsPage() {
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-          {(['All', 'Pending', 'In Progress', 'Resolved'] as const).map((tab) => (
+          {(['All', 'Pending', 'In Progress', 'Awaiting Verification', 'Resolved'] as const).map((tab) => (
             <button
               key={tab}
               type="button"

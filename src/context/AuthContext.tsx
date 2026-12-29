@@ -43,7 +43,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfileLoading(true);
     try {
       const fetched = await fetchUserProfile(user.uid);
-      setProfile(fetched);
+      if (fetched && fetched.accountStatus === 'inactive') {
+        await logoutUser().catch(() => undefined);
+        setProfile(null);
+        setFirebaseUser(null);
+      } else {
+        setProfile(fetched);
+      }
     } catch (error) {
       console.error('Failed to load user profile:', error);
       setProfile(null);

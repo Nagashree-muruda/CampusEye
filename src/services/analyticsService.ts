@@ -37,6 +37,7 @@ const CATEGORIES: ComplaintCategory[] = [
 const STATUSES: { value: ComplaintStatus; fill: string }[] = [
   { value: 'Pending', fill: '#d97706' },
   { value: 'In Progress', fill: '#4338ca' },
+  { value: 'Awaiting Verification', fill: '#0284c7' },
   { value: 'Resolved', fill: '#16a34a' },
 ];
 

@@ -14,6 +14,8 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { calculatePriorityScore } from './priorityService';
+import { createNotificationSafe, notifyAdminsSafe } from './notificationService';
+import { getPriorityLabelForScore } from '../utils/formatters';
 import type {
   AISuggestion,
   Complaint,
@@ -24,6 +26,7 @@ import type {
   DuplicateMatch,
   StatusHistoryEntry,
   UserProfile,
+  UserRole,
 } from '../types';
 
 function mapComplaintDoc(id: string, data: Record<string, unknown>): Complaint {
@@ -45,8 +48,18 @@ function mapComplaintDoc(id: string, data: Record<string, unknown>): Complaint {
       : [],
     priorityScore: Number(data.priorityScore ?? 0),
     priorityLabel: (data.priorityLabel as Complaint['priorityLabel']) ?? 'Low',
+    priorityOverrideReason: data.priorityOverrideReason
+      ? String(data.priorityOverrideReason)
+      : undefined,
     status: (data.status as ComplaintStatus) ?? 'Pending',
     adminRemarks: String(data.adminRemarks ?? ''),
+    staffRemarks: data.staffRemarks ? String(data.staffRemarks) : undefined,
+    assignedStaffId: data.assignedStaffId ? String(data.assignedStaffId) : '',
+    assignedStaffName: data.assignedStaffName ? String(data.assignedStaffName) : '',
+    assignedBy: data.assignedBy ? String(data.assignedBy) : '',
+    assignedAt: (data.assignedAt as Timestamp | null) ?? null,
+    acceptedAt: (data.acceptedAt as Timestamp | null) ?? null,
+    latestReportId: data.latestReportId ? String(data.latestReportId) : '',
     isDemo: Boolean(data.isDemo),
     createdAt: (data.createdAt as Timestamp | null) ?? null,
     updatedAt: (data.updatedAt as Timestamp | null) ?? null,
@@ -155,6 +168,17 @@ export async function submitComplaint(input: SubmitComplaintInput): Promise<{
       return generatedId;
     });
 
+    // Notify admins non-blockingly
+    void notifyAdminsSafe({
+      senderId: input.user.uid,
+      senderName: input.user.fullName || input.user.email,
+      type: 'complaint_submitted',
+      title: `New complaint: ${complaintId}`,
+      message: `${input.user.fullName} reported "${input.title.trim()}" at ${input.location.trim()} (${priority.label} priority).`,
+      complaintDocId: complaintRef.id,
+      complaintId,
+    });
+
     return { docId: complaintRef.id, complaintId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `complaints/${complaintRef.id}`);
@@ -169,6 +193,22 @@ export async function fetchStudentComplaints(uid: string): Promise<Complaint[]> 
       where('userId', '==', uid),
       orderBy('createdAt', 'desc'),
       limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapComplaintDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchStaffComplaints(staffUid: string): Promise<Complaint[]> {
+  const path = 'complaints';
+  try {
+    const q = query(
+      collection(db, path),
+      where('assignedStaffId', '==', staffUid),
+      orderBy('createdAt', 'desc'),
+      limit(150)
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapComplaintDoc(d.id, d.data()));
@@ -213,12 +253,19 @@ export async function findComplaintByHumanId(
     const q =
       user.role === 'admin'
         ? query(collection(db, path), where('complaintId', '==', normalized), limit(1))
-        : query(
-            collection(db, path),
-            where('userId', '==', user.uid),
-            where('complaintId', '==', normalized),
-            limit(1)
-          );
+        : user.role === 'maintenance'
+          ? query(
+              collection(db, path),
+              where('assignedStaffId', '==', user.uid),
+              where('complaintId', '==', normalized),
+              limit(1)
+            )
+          : query(
+              collection(db, path),
+              where('userId', '==', user.uid),
+              where('complaintId', '==', normalized),
+              limit(1)
+            );
     const snap = await getDocs(q);
     if (snap.empty) return null;
     const first = snap.docs[0];
@@ -230,25 +277,41 @@ export async function findComplaintByHumanId(
 
 export async function fetchStatusHistory(
   complaintDocId: string,
-  ownerUid: string,
-  isAdmin: boolean
+  userUid: string,
+  roleOrIsAdmin: UserRole | boolean
 ): Promise<StatusHistoryEntry[]> {
   const path = 'statusHistory';
+  const role: UserRole =
+    typeof roleOrIsAdmin === 'boolean'
+      ? roleOrIsAdmin
+        ? 'admin'
+        : 'student'
+      : roleOrIsAdmin;
+
   try {
-    const q = isAdmin
-      ? query(
-          collection(db, path),
-          where('complaintDocId', '==', complaintDocId),
-          orderBy('createdAt', 'desc'),
-          limit(30)
-        )
-      : query(
-          collection(db, path),
-          where('complaintOwnerId', '==', ownerUid),
-          where('complaintDocId', '==', complaintDocId),
-          orderBy('createdAt', 'desc'),
-          limit(30)
-        );
+    const q =
+      role === 'admin'
+        ? query(
+            collection(db, path),
+            where('complaintDocId', '==', complaintDocId),
+            orderBy('createdAt', 'desc'),
+            limit(40)
+          )
+        : role === 'maintenance'
+          ? query(
+              collection(db, path),
+              where('assignedStaffId', '==', userUid),
+              where('complaintDocId', '==', complaintDocId),
+              orderBy('createdAt', 'desc'),
+              limit(40)
+            )
+          : query(
+              collection(db, path),
+              where('complaintOwnerId', '==', userUid),
+              where('complaintDocId', '==', complaintDocId),
+              orderBy('createdAt', 'desc'),
+              limit(40)
+            );
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
@@ -261,6 +324,8 @@ export async function fetchStatusHistory(
         newStatus: (data.newStatus as ComplaintStatus) ?? 'Pending',
         updatedBy: String(data.updatedBy ?? ''),
         updatedByName: String(data.updatedByName ?? ''),
+        updatedByRole: data.updatedByRole ? (data.updatedByRole as UserRole) : undefined,
+        assignedStaffId: data.assignedStaffId ? String(data.assignedStaffId) : '',
         remark: String(data.remark ?? ''),
         createdAt: (data.createdAt as Timestamp | null) ?? null,
       };
@@ -268,6 +333,301 @@ export async function fetchStatusHistory(
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function assignStaffToComplaint(params: {
+  complaint: Complaint;
+  staff: UserProfile;
+  admin: UserProfile;
+  remark?: string;
+}): Promise<void> {
+  const { complaint, staff, admin, remark } = params;
+  const previousStaffId = complaint.assignedStaffId || '';
+  const isReassign = Boolean(previousStaffId && previousStaffId !== staff.uid);
+  const complaintRef = doc(db, 'complaints', complaint.id);
+  const historyRef = doc(collection(db, 'statusHistory'));
+  const now = serverTimestamp();
+
+  const note =
+    remark?.trim() ||
+    (isReassign
+      ? `Reassigned from ${complaint.assignedStaffName || 'previous staff'} to ${staff.fullName} (${staff.department || 'General Maintenance'}).`
+      : `Assigned to ${staff.fullName} (${staff.department || 'General Maintenance'}).`);
+
+  const batch = writeBatch(db);
+  batch.update(complaintRef, {
+    assignedStaffId: staff.uid,
+    assignedStaffName: staff.fullName || staff.email,
+    assignedBy: admin.uid,
+    assignedAt: now,
+    updatedAt: now,
+  });
+
+  batch.set(historyRef, {
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+    complaintOwnerId: complaint.userId,
+    previousStatus: complaint.status,
+    newStatus: complaint.status,
+    updatedBy: admin.uid,
+    updatedByName: admin.fullName || admin.email,
+    updatedByRole: 'admin',
+    assignedStaffId: staff.uid,
+    remark: note.slice(0, 1000),
+    createdAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
+  }
+
+  // Notify newly assigned maintenance staff
+  void createNotificationSafe({
+    recipientId: staff.uid,
+    recipientRole: 'maintenance',
+    senderId: admin.uid,
+    senderName: admin.fullName || 'Campus Admin',
+    type: isReassign ? 'assignment_changed' : 'complaint_assigned',
+    title: isReassign
+      ? `Reassigned: ${complaint.complaintId}`
+      : `New assignment: ${complaint.complaintId}`,
+    message: `You were assigned "${complaint.title}" at ${complaint.location} (${complaint.priorityLabel} priority).`,
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
+
+  // Notify previous staff if reassigned
+  if (isReassign) {
+    void createNotificationSafe({
+      recipientId: previousStaffId,
+      recipientRole: 'maintenance',
+      senderId: admin.uid,
+      senderName: admin.fullName || 'Campus Admin',
+      type: 'assignment_changed',
+      title: `Assignment transferred: ${complaint.complaintId}`,
+      message: `"${complaint.title}" has been reassigned to another maintenance staff member.`,
+      complaintDocId: complaint.id,
+      complaintId: complaint.complaintId,
+    });
+  }
+
+  // Notify student
+  void createNotificationSafe({
+    recipientId: complaint.userId,
+    recipientRole: 'student',
+    senderId: admin.uid,
+    senderName: admin.fullName || 'Campus Admin',
+    type: 'complaint_assigned',
+    title: `Staff assigned: ${complaint.complaintId}`,
+    message: `${staff.fullName} (${staff.department || 'Maintenance'}) has been assigned to resolve "${complaint.title}".`,
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
+}
+
+export async function updateComplaintPriority(params: {
+  complaint: Complaint;
+  newScore: number;
+  reason: string;
+  admin: UserProfile;
+}): Promise<void> {
+  const { complaint, newScore, reason, admin } = params;
+  const clampedScore = Math.max(0, Math.min(100, Math.round(newScore)));
+  const newLabel = getPriorityLabelForScore(clampedScore);
+  const trimmedReason = reason.trim();
+  const complaintRef = doc(db, 'complaints', complaint.id);
+  const historyRef = doc(collection(db, 'statusHistory'));
+  const now = serverTimestamp();
+
+  const batch = writeBatch(db);
+  batch.update(complaintRef, {
+    priorityScore: clampedScore,
+    priorityLabel: newLabel,
+    priorityOverrideReason: trimmedReason,
+    updatedAt: now,
+  });
+
+  batch.set(historyRef, {
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+    complaintOwnerId: complaint.userId,
+    previousStatus: complaint.status,
+    newStatus: complaint.status,
+    updatedBy: admin.uid,
+    updatedByName: admin.fullName || admin.email,
+    updatedByRole: 'admin',
+    assignedStaffId: complaint.assignedStaffId || '',
+    remark: `Priority adjusted from ${complaint.priorityLabel} (${complaint.priorityScore}) to ${newLabel} (${clampedScore}). Reason: ${trimmedReason}`.slice(
+      0,
+      1000
+    ),
+    createdAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
+  }
+}
+
+export async function acceptStaffAssignment(
+  complaint: Complaint,
+  staff: UserProfile
+): Promise<void> {
+  const complaintRef = doc(db, 'complaints', complaint.id);
+  const summaryRef = doc(db, 'complaintSummaries', complaint.id);
+  const historyRef = doc(collection(db, 'statusHistory'));
+  const now = serverTimestamp();
+
+  const batch = writeBatch(db);
+  batch.update(complaintRef, {
+    status: 'In Progress',
+    acceptedAt: now,
+    staffRemarks: 'Assignment accepted and work scheduled.',
+    updatedAt: now,
+  });
+  batch.update(summaryRef, {
+    status: 'In Progress',
+  });
+  batch.set(historyRef, {
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+    complaintOwnerId: complaint.userId,
+    previousStatus: complaint.status,
+    newStatus: 'In Progress',
+    updatedBy: staff.uid,
+    updatedByName: staff.fullName || staff.email,
+    updatedByRole: 'maintenance',
+    assignedStaffId: staff.uid,
+    remark: `Assignment accepted by ${staff.fullName} (${staff.department || 'Maintenance'}). Work started.`,
+    createdAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
+  }
+
+  void createNotificationSafe({
+    recipientId: complaint.userId,
+    recipientRole: 'student',
+    senderId: staff.uid,
+    senderName: staff.fullName || 'Maintenance Staff',
+    type: 'work_started',
+    title: `Work started: ${complaint.complaintId}`,
+    message: `${staff.fullName} accepted your complaint "${complaint.title}" and started work.`,
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
+}
+
+export async function updateStaffProgressRemark(params: {
+  complaint: Complaint;
+  staff: UserProfile;
+  remark: string;
+}): Promise<void> {
+  const { complaint, staff, remark } = params;
+  const trimmedRemark = remark.trim();
+  const complaintRef = doc(db, 'complaints', complaint.id);
+  const summaryRef = doc(db, 'complaintSummaries', complaint.id);
+  const historyRef = doc(collection(db, 'statusHistory'));
+  const now = serverTimestamp();
+  const nextStatus: ComplaintStatus =
+    complaint.status === 'Pending' ? 'In Progress' : complaint.status;
+
+  const batch = writeBatch(db);
+  batch.update(complaintRef, {
+    status: nextStatus,
+    staffRemarks: trimmedRemark.slice(0, 1000),
+    updatedAt: now,
+  });
+  if (nextStatus !== complaint.status) {
+    batch.update(summaryRef, { status: nextStatus });
+  }
+  batch.set(historyRef, {
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+    complaintOwnerId: complaint.userId,
+    previousStatus: complaint.status,
+    newStatus: nextStatus,
+    updatedBy: staff.uid,
+    updatedByName: staff.fullName || staff.email,
+    updatedByRole: 'maintenance',
+    assignedStaffId: staff.uid,
+    remark: trimmedRemark.slice(0, 1000),
+    createdAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
+  }
+
+  void createNotificationSafe({
+    recipientId: complaint.userId,
+    recipientRole: 'student',
+    senderId: staff.uid,
+    senderName: staff.fullName || 'Maintenance Staff',
+    type: 'status_changed',
+    title: `Progress update: ${complaint.complaintId}`,
+    message: `${staff.fullName}: ${trimmedRemark.slice(0, 300)}`,
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
+}
+
+export async function requestAdditionalInfo(params: {
+  complaint: Complaint;
+  admin: UserProfile;
+  message: string;
+}): Promise<void> {
+  const { complaint, admin, message } = params;
+  const trimmed = message.trim();
+  const complaintRef = doc(db, 'complaints', complaint.id);
+  const historyRef = doc(collection(db, 'statusHistory'));
+  const now = serverTimestamp();
+
+  const batch = writeBatch(db);
+  batch.update(complaintRef, {
+    adminRemarks: `Info requested: ${trimmed}`.slice(0, 1000),
+    updatedAt: now,
+  });
+  batch.set(historyRef, {
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+    complaintOwnerId: complaint.userId,
+    previousStatus: complaint.status,
+    newStatus: complaint.status,
+    updatedBy: admin.uid,
+    updatedByName: admin.fullName || admin.email,
+    updatedByRole: 'admin',
+    assignedStaffId: complaint.assignedStaffId || '',
+    remark: `Additional information requested from student: ${trimmed}`.slice(0, 1000),
+    createdAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
+  }
+
+  void createNotificationSafe({
+    recipientId: complaint.userId,
+    recipientRole: 'student',
+    senderId: admin.uid,
+    senderName: admin.fullName || 'Campus Admin',
+    type: 'info_requested',
+    title: `More information requested: ${complaint.complaintId}`,
+    message: trimmed.slice(0, 450),
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
 }
 
 export async function updateComplaintStatus(params: {
@@ -300,6 +660,8 @@ export async function updateComplaintStatus(params: {
     newStatus,
     updatedBy: admin.uid,
     updatedByName: admin.fullName || admin.email,
+    updatedByRole: 'admin',
+    assignedStaffId: complaint.assignedStaffId || '',
     remark: trimmedRemark,
     createdAt: now,
   });
@@ -309,6 +671,18 @@ export async function updateComplaintStatus(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `complaints/${complaint.id}`);
   }
+
+  void createNotificationSafe({
+    recipientId: complaint.userId,
+    recipientRole: 'student',
+    senderId: admin.uid,
+    senderName: admin.fullName || 'Campus Admin',
+    type: 'status_changed',
+    title: `Status updated: ${complaint.complaintId}`,
+    message: `Your complaint "${complaint.title}" is now ${newStatus}.${trimmedRemark ? ` Remarks: ${trimmedRemark}` : ''}`,
+    complaintDocId: complaint.id,
+    complaintId: complaint.complaintId,
+  });
 }
 
 const DEMO_SEED_TEMPLATES: Array<{
