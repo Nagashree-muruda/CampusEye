@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Bar,
+  BarChart,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   AlertOctagon,
   AlertTriangle,
   ArrowRight,
@@ -27,8 +36,13 @@ import {
   computeStaffWorkloadMap,
   fetchAllMaintenanceStaff,
 } from '../services/staffService';
+import {
+  computeCampusAnalytics,
+  formatAvgDuration,
+  STATUS_COLORS,
+} from '../services/analyticsService';
 import { getOverduePendingComplaints } from '../services/notificationService';
-import type { Complaint, UserProfile } from '../types';
+import type { Complaint, ComplaintCategory, UserProfile } from '../types';
 import { formatDateShort, formatShortCategory } from '../utils/formatters';
 import { SeverityLabel, StatusLabel } from '../components/StatusIndicator';
 import { EmptyState } from '../components/EmptyState';
@@ -48,7 +62,8 @@ export function AdminDashboardPage() {
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
 
-  // Quick assignment modal
+  // Interactive queue quick-filters
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ComplaintCategory>('all');
   const [assignTarget, setAssignTarget] = useState<Complaint | null>(null);
   const [assigning, setAssigning] = useState(false);
 
@@ -76,6 +91,7 @@ export function AdminDashboardPage() {
   }, [loadData]);
 
   const workloadMap = useMemo(() => computeStaffWorkloadMap(complaints), [complaints]);
+  const analytics = useMemo(() => computeCampusAnalytics(complaints), [complaints]);
   const overduePending = useMemo(
     () => getOverduePendingComplaints(complaints),
     [complaints]
@@ -96,18 +112,21 @@ export function AdminDashboardPage() {
   ).length;
   const demoCount = complaints.filter((c) => c.isDemo).length;
 
-  const urgentQueue = [...complaints]
-    .filter((c) => c.status !== 'Resolved')
-    .sort((a, b) => {
-      if (a.status === 'Awaiting Verification' && b.status !== 'Awaiting Verification') {
-        return -1;
-      }
-      if (b.status === 'Awaiting Verification' && a.status !== 'Awaiting Verification') {
-        return 1;
-      }
-      return b.priorityScore - a.priorityScore;
-    })
-    .slice(0, 8);
+  const urgentQueue = useMemo(() => {
+    return complaints
+      .filter((c) => c.status !== 'Resolved')
+      .filter((c) => categoryFilter === 'all' || c.category === categoryFilter)
+      .sort((a, b) => {
+        if (a.status === 'Awaiting Verification' && b.status !== 'Awaiting Verification') {
+          return -1;
+        }
+        if (b.status === 'Awaiting Verification' && a.status !== 'Awaiting Verification') {
+          return 1;
+        }
+        return b.priorityScore - a.priorityScore;
+      })
+      .slice(0, 8);
+  }, [complaints, categoryFilter]);
 
   const handleSeedDemo = async () => {
     if (!profile) return;
@@ -215,17 +234,17 @@ export function AdminDashboardPage() {
         </div>
       }
     >
-      {/* Overdue Alert Banner */}
+      {/* Alert Banners */}
       {!loading && overduePending.length > 0 ? (
-        <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-sm text-amber-900">
-            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <p className="font-semibold">
+              <p className="font-semibold text-xs sm:text-sm">
                 {overduePending.length} complaint{overduePending.length === 1 ? ' has' : 's have'} been Pending for over 48 hours
               </p>
               <p className="text-xs text-amber-800 mt-0.5">
-                Review and assign maintenance staff to prevent resolution delays.
+                Assign maintenance staff to prevent SLA delays.
               </p>
             </div>
           </div>
@@ -238,13 +257,12 @@ export function AdminDashboardPage() {
         </div>
       ) : null}
 
-      {/* Awaiting Verification Banner */}
       {!loading && awaitingVerification > 0 ? (
-        <div className="mb-6 rounded-xl border border-sky-200 bg-sky-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-sm text-sky-900">
-            <ClipboardCheck className="h-5 w-5 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <ClipboardCheck className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <p className="font-semibold">
+              <p className="font-semibold text-xs sm:text-sm">
                 {awaitingVerification} completion report{awaitingVerification === 1 ? ' awaits' : 's await'} your verification
               </p>
               <p className="text-xs text-sky-800 mt-0.5">
@@ -261,7 +279,7 @@ export function AdminDashboardPage() {
         </div>
       ) : null}
 
-      {/* 7 Required Summary Cards */}
+      {/* 7 Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         <div className="rounded-xl bg-white border border-slate-200 p-4">
           <div className="flex items-center justify-between text-slate-500">
@@ -337,12 +355,151 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
+      {/* Live Visual Health Strip */}
+      {!loading && total > 0 ? (
+        <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Resolution Pipeline Bar */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 font-display">
+                  Campus Resolution Pipeline
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Resolution rate <span className="font-semibold text-emerald-700 tabular-nums">{analytics.kpis.resolutionRate}%</span>
+                  {' · '}
+                  Active assigned <span className="font-semibold text-indigo-700 tabular-nums">{analytics.kpis.assignmentRate}%</span>
+                  {' · '}
+                  Avg. close time <span className="font-semibold text-slate-800 tabular-nums">{formatAvgDuration(analytics.kpis.avgResolutionHours)}</span>
+                </p>
+              </div>
+              <Link
+                to="/admin/analytics"
+                className="text-xs font-semibold text-indigo-700 hover:underline whitespace-nowrap"
+              >
+                Interactive Analytics &rarr;
+              </Link>
+            </div>
+
+            <div className="mt-4 h-3.5 w-full rounded-full bg-slate-100 overflow-hidden flex">
+              {analytics.byStatus.map((s) => {
+                const pct = total > 0 ? (s.count / total) * 100 : 0;
+                if (pct === 0) return null;
+                return (
+                  <div
+                    key={s.name}
+                    title={`${s.name}: ${s.count}`}
+                    style={{
+                      width: `${pct}%`,
+                      backgroundColor: STATUS_COLORS[s.name as keyof typeof STATUS_COLORS],
+                    }}
+                    className="h-full transition-all duration-300"
+                  />
+                );
+              })}
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              {analytics.byStatus.map((s) => (
+                <div key={s.name} className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <span className="flex items-center gap-1.5 text-slate-600 truncate">
+                    <span
+                      className="h-2 w-2 rounded-xs shrink-0"
+                      style={{ backgroundColor: s.fill }}
+                    />
+                    <span className="truncate">{s.name}</span>
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {s.count}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Interactive Category Filter Mini Chart */}
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900 font-display">
+                Issues by Category
+              </h2>
+              {categoryFilter !== 'all' ? (
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('all')}
+                  className="text-xs font-medium text-indigo-700 hover:underline"
+                >
+                  Show all
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-400">Click bar to filter queue</span>
+              )}
+            </div>
+            <div className="mt-3 h-32">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={analytics.byCategory}
+                  margin={{ top: 4, right: 4, left: -24, bottom: 0 }}
+                  onClick={(state) => {
+                    const label =
+                      typeof state?.activeLabel === 'string' ? state.activeLabel : undefined;
+                    const idx =
+                      typeof state?.activeTooltipIndex === 'number'
+                        ? state.activeTooltipIndex
+                        : typeof state?.activeTooltipIndex === 'string'
+                          ? Number(state.activeTooltipIndex)
+                          : NaN;
+                    const entry =
+                      (Number.isInteger(idx) ? analytics.byCategory[idx] : undefined) ??
+                      (label ? analytics.byCategory.find((d) => d.name === label) : undefined);
+                    if (entry?.key) {
+                      const key = entry.key as ComplaintCategory;
+                      setCategoryFilter((prev) => (prev === key ? 'all' : key));
+                    }
+                  }}
+                  className="cursor-pointer"
+                >
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#475569' }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#64748b' }} />
+                  <Tooltip
+                    cursor={{ fill: '#f1f5f9' }}
+                    contentStyle={{
+                      fontSize: 12,
+                      borderRadius: 8,
+                      border: '1px solid #e2e8f0',
+                    }}
+                  />
+                  <Bar dataKey="count" name="Complaints" radius={[4, 4, 0, 0]}>
+                    {analytics.byCategory.map((entry) => {
+                      const dimmed =
+                        categoryFilter !== 'all' && categoryFilter !== entry.key;
+                      return (
+                        <Cell
+                          key={entry.name}
+                          fill={categoryFilter === entry.key ? '#312e81' : '#4338ca'}
+                          opacity={dimmed ? 0.3 : 1}
+                        />
+                      );
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Priority Triage Queue */}
       <section className="mt-8">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 font-display">
               Active Priority &amp; Verification Queue
+              {categoryFilter !== 'all' ? (
+                <span className="ml-2 text-xs font-medium text-indigo-700">
+                  ({formatShortCategory(categoryFilter)})
+                </span>
+              ) : null}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Reports awaiting verification appear first, followed by highest priority score.
@@ -353,7 +510,7 @@ export function AdminDashboardPage() {
               Manage Staff
             </Link>
             <Link to="/admin/analytics" className="text-indigo-700 hover:text-indigo-800">
-              View Analytics &rarr;
+              Full Analytics &rarr;
             </Link>
           </div>
         </div>
@@ -366,8 +523,27 @@ export function AdminDashboardPage() {
           <TableSkeleton rows={5} />
         ) : urgentQueue.length === 0 ? (
           <EmptyState
-            title="No unresolved complaints in queue"
-            description="All submitted complaints are resolved, or no complaints have been logged yet. You can add marked demo records above to test triage workflows."
+            title={
+              categoryFilter === 'all'
+                ? 'No unresolved complaints in queue'
+                : `No active ${formatShortCategory(categoryFilter)} complaints`
+            }
+            description={
+              categoryFilter === 'all'
+                ? 'All submitted complaints are resolved, or no complaints have been logged yet.'
+                : 'Select another category bar or clear the filter to view all active complaints.'
+            }
+            action={
+              categoryFilter !== 'all' ? (
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('all')}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-700 rounded-lg"
+                >
+                  Clear Category Filter
+                </button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

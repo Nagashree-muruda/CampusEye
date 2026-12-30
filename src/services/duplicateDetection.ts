@@ -177,10 +177,12 @@ export function detectDuplicateComplaints(
     if (similarityPercent >= thresholdPercent) {
       scored.push({
         complaintId: item.complaintId,
+        docId: item.id,
         similarity: similarityPercent,
         status: item.status,
         location: item.location,
         title: item.title,
+        upvoteCount: item.upvoteCount ?? 0,
       });
     }
   }

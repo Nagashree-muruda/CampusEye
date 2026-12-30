@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bot,
   Check,
+  CheckCircle2,
   ImagePlus,
   Info,
   Loader2,
+  MapPin,
+  QrCode,
+  ThumbsUp,
   Trash2,
 } from 'lucide-react';
 import { DashboardLayout } from '../layouts/DashboardLayout';
@@ -18,6 +22,8 @@ import {
   type ComplaintCategory,
   type ComplaintSeverity,
   type ComplaintSummary,
+  type DuplicateMatch,
+  type LocationCoords,
 } from '../types';
 import {
   CAMPUS_LOCATION_PRESETS,
@@ -26,21 +32,32 @@ import {
   formatBytes,
   formatCategoryLabel,
 } from '../utils/formatters';
+import { findCampusLocationPreset } from '../utils/campusConfig';
 import { compressComplaintImage, type CompressedImageResult } from '../utils/imageCompressor';
 import { analyzeComplaintImage } from '../services/aiService';
 import { detectDuplicateComplaints } from '../services/duplicateDetection';
 import { calculatePriorityScore } from '../services/priorityService';
-import { fetchComplaintSummaries, submitComplaint } from '../services/complaintService';
+import {
+  fetchComplaintSummaries,
+  fetchUserUpvotedDocIds,
+  submitComplaint,
+  upvoteExistingComplaint,
+} from '../services/complaintService';
+import { CampusMap } from '../components/CampusMap';
 
 export function ReportComplaintPage() {
   const { profile } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
+  const [locationCoords, setLocationCoords] = useState<LocationCoords | null>(null);
+  const [qrPrefilledLabel, setQrPrefilledLabel] = useState('');
+  const [showMapPicker, setShowMapPicker] = useState(true);
   const [category, setCategory] = useState<ComplaintCategory>('garbage');
   const [severity, setSeverity] = useState<ComplaintSeverity>('Medium');
 
@@ -53,9 +70,39 @@ export function ReportComplaintPage() {
   const [aiUnavailableMessage, setAiUnavailableMessage] = useState('');
 
   const [existingSummaries, setExistingSummaries] = useState<ComplaintSummary[]>([]);
+  const [upvotedDocIds, setUpvotedDocIds] = useState<Set<string>>(new Set());
+  const [upvotingDocId, setUpvotingDocId] = useState('');
   const [duplicateThreshold] = useState<number>(FIELD_LIMITS.DEFAULT_DUPLICATE_THRESHOLD);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Pre-fill from campus QR sticker query parameters (?location=...&category=...&lat=...&lng=...)
+  useEffect(() => {
+    const locParam = searchParams.get('location')?.trim();
+    const catParam = searchParams.get('category')?.trim();
+    const latParam = Number(searchParams.get('lat'));
+    const lngParam = Number(searchParams.get('lng'));
+
+    if (locParam) {
+      setLocation(locParam.slice(0, FIELD_LIMITS.LOCATION_MAX));
+      setQrPrefilledLabel(locParam.slice(0, FIELD_LIMITS.LOCATION_MAX));
+      const matched = findCampusLocationPreset(locParam);
+      if (Number.isFinite(latParam) && Number.isFinite(lngParam) && latParam !== 0 && lngParam !== 0) {
+        setLocationCoords({ lat: latParam, lng: lngParam });
+      } else if (matched) {
+        setLocationCoords({ lat: matched.lat, lng: matched.lng });
+      }
+    }
+
+    if (
+      catParam === 'garbage' ||
+      catParam === 'pothole' ||
+      catParam === 'water_leakage' ||
+      catParam === 'damaged_equipment'
+    ) {
+      setCategory(catParam);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -84,6 +131,72 @@ export function ReportComplaintPage() {
       duplicateThreshold
     );
   }, [title, description, location, category, existingSummaries, duplicateThreshold]);
+
+  // Check whether current user already upvoted any matched duplicate candidates
+  useEffect(() => {
+    if (!profile || duplicateMatches.length === 0) return;
+    const ids = duplicateMatches
+      .map((m) => m.docId)
+      .filter((id): id is string => Boolean(id));
+    if (ids.length === 0) return;
+
+    let active = true;
+    fetchUserUpvotedDocIds(ids, profile.uid)
+      .then((voted) => {
+        if (active && voted.size > 0) {
+          setUpvotedDocIds((prev) => new Set([...prev, ...voted]));
+        }
+      })
+      .catch(() => {
+        // Non-blocking check
+      });
+    return () => {
+      active = false;
+    };
+  }, [duplicateMatches, profile]);
+
+  const handleUpvoteDuplicate = async (match: DuplicateMatch) => {
+    if (!profile || !match.docId) return;
+    if (match.status === 'Resolved') return;
+
+    setUpvotingDocId(match.docId);
+    try {
+      const result = await upvoteExistingComplaint({
+        summaryDocId: match.docId,
+        complaintId: match.complaintId,
+        user: profile,
+      });
+
+      setUpvotedDocIds((prev) => new Set(prev).add(match.docId!));
+      setExistingSummaries((prev) =>
+        prev.map((item) =>
+          item.id === match.docId
+            ? {
+                ...item,
+                upvoteCount: result.newUpvoteCount,
+                priorityScore: result.newPriorityScore ?? item.priorityScore,
+              }
+            : item
+        )
+      );
+
+      showToast({
+        title: `Upvoted ${match.complaintId} ("Me Too")`,
+        description: `Thanks for confirming! Priority score boosted${
+          result.newPriorityScore !== null ? ` to ${result.newPriorityScore}/100` : ''
+        } so admins see this sooner.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Could not upvote',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      });
+    } finally {
+      setUpvotingDocId('');
+    }
+  };
 
   const priorityPreview = useMemo(() => {
     return calculatePriorityScore(severity, duplicateMatches.length);
@@ -216,6 +329,7 @@ export function ReportComplaintPage() {
         imageDataUrl: compressedImage?.dataUrl ?? '',
         aiSuggestion,
         duplicateMatches,
+        locationCoords,
       });
 
       showToast({
@@ -246,6 +360,18 @@ export function ReportComplaintPage() {
           noValidate
           className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-6"
         >
+          {qrPrefilledLabel ? (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3.5 text-xs text-indigo-900 flex items-start gap-2.5">
+              <QrCode className="h-4 w-4 shrink-0 mt-0.5 text-indigo-700" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">Location pre-filled from campus QR code</p>
+                <p className="mt-0.5 text-indigo-800">
+                  Reporting for <strong>{qrPrefilledLabel}</strong>. You can adjust the description, category, or exact map pin below.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {formError ? (
             <div
               role="alert"
@@ -319,7 +445,13 @@ export function ReportComplaintPage() {
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => setLocation(preset)}
+                    onClick={() => {
+                      setLocation(preset);
+                      const matched = findCampusLocationPreset(preset);
+                      if (matched) {
+                        setLocationCoords({ lat: matched.lat, lng: matched.lng });
+                      }
+                    }}
                     className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
                       location === preset
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-800 font-medium'
@@ -329,6 +461,40 @@ export function ReportComplaintPage() {
                     {preset}
                   </button>
                 ))}
+              </div>
+
+              {/* Interactive Campus Map Pin Picker */}
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <MapPin className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                    <span>Pin Exact Spot on Campus Map (Optional)</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    {locationCoords ? (
+                      <span className="font-mono text-emerald-700 tabular-nums">
+                        {locationCoords.lat.toFixed(5)}, {locationCoords.lng.toFixed(5)}
+                      </span>
+                    ) : (
+                      <span className="text-slate-500">Tap map or use GPS</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMapPicker((v) => !v)}
+                      className="font-medium text-indigo-700 hover:underline"
+                    >
+                      {showMapPicker ? 'Hide map' : 'Show map'}
+                    </button>
+                  </div>
+                </div>
+                {showMapPicker ? (
+                  <CampusMap
+                    mode="picker"
+                    heightClass="h-[240px]"
+                    pickerCoords={locationCoords}
+                    onPickCoords={setLocationCoords}
+                  />
+                ) : null}
               </div>
             </div>
 
@@ -634,27 +800,63 @@ export function ReportComplaintPage() {
                 </div>
 
                 <ul className="space-y-2">
-                  {duplicateMatches.map((match) => (
-                    <li
-                      key={match.complaintId}
-                      className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-indigo-700">
-                          {match.complaintId}
-                        </span>
-                        <span className="font-mono font-semibold text-amber-700 tabular-nums">
-                          {match.similarity}% similar
-                        </span>
-                      </div>
-                      <p className="mt-1 font-medium text-slate-800 line-clamp-1">
-                        {match.title}
-                      </p>
-                      <p className="mt-0.5 text-slate-500">
-                        {match.location} · Status: {match.status}
-                      </p>
-                    </li>
-                  ))}
+                  {duplicateMatches.map((match) => {
+                    const isUpvoted = match.docId ? upvotedDocIds.has(match.docId) : false;
+                    const isBusy = match.docId ? upvotingDocId === match.docId : false;
+                    const canUpvote = Boolean(match.docId) && match.status !== 'Resolved';
+
+                    return (
+                      <li
+                        key={match.complaintId}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-2"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-indigo-700">
+                              {match.complaintId}
+                            </span>
+                            <span className="font-mono font-semibold text-amber-700 tabular-nums">
+                              {match.similarity}% similar
+                            </span>
+                          </div>
+                          <p className="mt-1 font-medium text-slate-800 line-clamp-1">
+                            {match.title}
+                          </p>
+                          <p className="mt-0.5 text-slate-500">
+                            {match.location} · Status: {match.status}
+                          </p>
+                        </div>
+
+                        {canUpvote ? (
+                          <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-600 tabular-nums">
+                              {match.upvoteCount ?? 0} Me Too vote{(match.upvoteCount ?? 0) === 1 ? '' : 's'}
+                            </span>
+                            {isUpvoted ? (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Upvoted! (+5 priority)
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUpvoteDuplicate(match)}
+                                className="inline-flex items-center gap-1 rounded-md bg-indigo-700 hover:bg-indigo-800 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-60"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <ThumbsUp className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                Me Too — Upvote
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}

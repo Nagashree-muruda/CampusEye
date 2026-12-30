@@ -133,6 +133,16 @@ service cloud.firestore {
       );
     }
 
+    function isValidCoords(coords) {
+      return coords == null || (
+        coords is map
+        && coords.keys().hasAll(['lat', 'lng'])
+        && coords.keys().hasOnly(['lat', 'lng'])
+        && coords.lat is number && coords.lat >= -90 && coords.lat <= 90
+        && coords.lng is number && coords.lng >= -180 && coords.lng <= 180
+      );
+    }
+
     function isValidDuplicateMatches(matches) {
       return matches is list
         && matches.size() <= 5
@@ -141,12 +151,14 @@ service cloud.firestore {
           (
             matches[0] is map
             && matches[0].keys().hasAll(['complaintId', 'similarity', 'status', 'location', 'title'])
-            && matches[0].keys().hasOnly(['complaintId', 'similarity', 'status', 'location', 'title'])
+            && matches[0].keys().hasOnly(['complaintId', 'docId', 'similarity', 'status', 'location', 'title', 'upvoteCount'])
             && matches[0].complaintId is string && matches[0].complaintId.size() <= 32
+            && (!('docId' in matches[0]) || (matches[0].docId is string && matches[0].docId.size() <= 128))
             && matches[0].similarity is number && matches[0].similarity >= 0 && matches[0].similarity <= 100
             && matches[0].status is string && matches[0].status.size() <= 30
             && matches[0].location is string && matches[0].location.size() <= 120
             && matches[0].title is string && matches[0].title.size() <= 140
+            && (!('upvoteCount' in matches[0]) || (matches[0].upvoteCount is int && matches[0].upvoteCount >= 0))
           )
         );
     }
@@ -164,7 +176,8 @@ service cloud.firestore {
           'aiSuggestion', 'duplicateMatches', 'priorityScore', 'priorityLabel',
           'priorityOverrideReason', 'status', 'adminRemarks', 'staffRemarks',
           'assignedStaffId', 'assignedStaffName', 'assignedBy', 'assignedAt',
-          'acceptedAt', 'latestReportId', 'isDemo', 'createdAt', 'updatedAt'
+          'acceptedAt', 'latestReportId', 'locationCoords', 'upvoteCount',
+          'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
         && data.complaintId.matches('^CE-[0-9]{4}-[0-9]{4,}$')
@@ -191,6 +204,8 @@ service cloud.firestore {
         && (!('assignedAt' in data) || data.assignedAt == null || data.assignedAt is timestamp)
         && (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp)
         && (!('latestReportId' in data) || data.latestReportId == '' || isValidId(data.latestReportId))
+        && (!('locationCoords' in data) || isValidCoords(data.locationCoords))
+        && (!('upvoteCount' in data) || (data.upvoteCount is int && data.upvoteCount >= 0 && data.upvoteCount <= 100000))
         && data.isDemo is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -198,13 +213,21 @@ service cloud.firestore {
 
     function isValidComplaintSummary(data) {
       return data.keys().hasAll(['complaintId', 'title', 'description', 'location', 'category', 'status', 'isDemo', 'createdAt'])
-        && data.keys().hasOnly(['complaintId', 'title', 'description', 'location', 'category', 'status', 'isDemo', 'createdAt'])
+        && data.keys().hasOnly([
+          'complaintId', 'title', 'description', 'location', 'category',
+          'severity', 'priorityScore', 'locationCoords', 'upvoteCount',
+          'status', 'isDemo', 'createdAt'
+        ])
         && data.complaintId is string && data.complaintId.size() >= 8 && data.complaintId.size() <= 32
         && data.complaintId.matches('^CE-[0-9]{4}-[0-9]{4,}$')
         && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
         && data.description is string && data.description.size() >= 10 && data.description.size() <= 2000
         && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
         && isValidCategory(data.category)
+        && (!('severity' in data) || isValidSeverity(data.severity))
+        && (!('priorityScore' in data) || (data.priorityScore is number && data.priorityScore >= 0 && data.priorityScore <= 100))
+        && (!('locationCoords' in data) || isValidCoords(data.locationCoords))
+        && (!('upvoteCount' in data) || (data.upvoteCount is int && data.upvoteCount >= 0 && data.upvoteCount <= 100000))
         && isValidStatus(data.status)
         && data.isDemo is bool
         && data.createdAt is timestamp;
@@ -280,7 +303,8 @@ service cloud.firestore {
         && data.type in [
           'complaint_submitted', 'complaint_assigned', 'assignment_changed',
           'work_started', 'status_changed', 'report_submitted',
-          'report_approved', 'report_rejected', 'info_requested', 'overdue_alert'
+          'report_approved', 'report_rejected', 'info_requested',
+          'overdue_alert', 'duplicate_upvoted'
         ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
@@ -364,6 +388,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().status == 'Pending'
         && incoming().adminRemarks == ''
+        && (!('upvoteCount' in incoming()) || incoming().upvoteCount == 0)
         && (!('assignedStaffId' in incoming()) || incoming().assignedStaffId == '')
         && existsAfter(/databases/$(database)/documents/complaintSummaries/$(complaintDocId))
         && (
@@ -403,12 +428,27 @@ service cloud.firestore {
                 && existsAfter(/databases/$(database)/documents/resolutionReports/$(incoming().latestReportId))
               )
             )
+          ) ||
+          (
+            !exists(/databases/$(database)/documents/complaintSummaries/$(complaintDocId)/upvotes/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/complaintSummaries/$(complaintDocId)/upvotes/$(request.auth.uid))
+            && existing().status != 'Resolved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'priorityScore', 'priorityLabel', 'updatedAt'])
+            && incoming().upvoteCount == existing().get('upvoteCount', 0) + 1
+            && (
+              incoming().priorityScore == existing().priorityScore ||
+              (
+                incoming().priorityScore >= existing().priorityScore
+                && incoming().priorityScore <= existing().priorityScore + 5
+                && isValidPriorityBracket(incoming().priorityScore, incoming().priorityLabel)
+              )
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
     }
 
-    // Non-PII Complaint Summaries (For authenticated duplicate detection only)
+    // Non-PII Complaint Summaries (For authenticated duplicate detection, live map, and upvotes)
     match /complaintSummaries/{complaintDocId} {
       allow get: if isSignedIn() && isValidId(complaintDocId);
       allow list: if isSignedIn();
@@ -416,6 +456,7 @@ service cloud.firestore {
         && isValidId(complaintDocId)
         && isValidComplaintSummary(incoming())
         && incoming().status == 'Pending'
+        && (!('upvoteCount' in incoming()) || incoming().upvoteCount == 0)
         && incoming().createdAt == request.time
         && existsAfter(/databases/$(database)/documents/complaints/$(complaintDocId))
         && (incoming().isDemo == false || isAdmin());
@@ -424,17 +465,58 @@ service cloud.firestore {
         && isValidComplaintSummary(incoming())
         && incoming().complaintId == existing().complaintId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
         && (
-          isAdmin() ||
           (
-            isActiveMaintenanceStaff()
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+            && (
+              isAdmin() ||
+              (
+                isActiveMaintenanceStaff()
+                && existing().status != 'Resolved'
+                && incoming().status in ['In Progress', 'Awaiting Verification']
+                && get(/databases/$(database)/documents/complaints/$(complaintDocId)).data.assignedStaffId == request.auth.uid
+              )
+            )
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['priorityScore'])
+          ) ||
+          (
+            !exists(/databases/$(database)/documents/complaintSummaries/$(complaintDocId)/upvotes/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/complaintSummaries/$(complaintDocId)/upvotes/$(request.auth.uid))
             && existing().status != 'Resolved'
-            && incoming().status in ['In Progress', 'Awaiting Verification']
-            && get(/databases/$(database)/documents/complaints/$(complaintDocId)).data.assignedStaffId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'priorityScore'])
+            && incoming().upvoteCount == existing().get('upvoteCount', 0) + 1
+            && (
+              !('priorityScore' in incoming()) ||
+              (
+                incoming().priorityScore >= existing().get('priorityScore', 0)
+                && incoming().priorityScore <= existing().get('priorityScore', 0) + 5
+                && incoming().priorityScore <= 100
+              )
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(complaintDocId) && existing().isDemo == true;
+
+      // Atomic per-user upvote record (prevents double-voting without exposing PII)
+      match /upvotes/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(complaintDocId)
+          && userId == request.auth.uid
+          && incoming().keys().hasAll(['userId', 'complaintDocId', 'complaintId', 'createdAt'])
+          && incoming().keys().hasOnly(['userId', 'complaintDocId', 'complaintId', 'createdAt'])
+          && incoming().userId == request.auth.uid
+          && incoming().complaintDocId == complaintDocId
+          && incoming().complaintId is string && incoming().complaintId.size() >= 8 && incoming().complaintId.size() <= 32
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/complaintSummaries/$(complaintDocId));
+        allow update, delete: if false;
+      }
     }
 
     // Status History (Immutable audit log; readable by complaint owner, assigned staff, or admin)

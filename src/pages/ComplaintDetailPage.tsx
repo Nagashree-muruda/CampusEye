@@ -13,6 +13,7 @@ import {
   MessageSquarePlus,
   ShieldAlert,
   SlidersHorizontal,
+  ThumbsUp,
   User,
   UserCheck,
   XCircle,
@@ -58,6 +59,7 @@ import {
 } from '../components/StatusIndicator';
 import { PageLoadingState } from '../components/LoadingSkeleton';
 import { AssignStaffDialog } from '../components/AssignStaffDialog';
+import { BeforeAfterSlider } from '../components/BeforeAfterSlider';
 
 interface ComplaintDetailPageProps {
   mode: 'student' | 'admin';
@@ -388,10 +390,12 @@ export function ComplaintDetailPage({ mode }: ComplaintDetailPageProps) {
 
   const priorityBreakdown = calculatePriorityScore(
     complaint.severity,
-    complaint.duplicateMatches.length
+    complaint.duplicateMatches.length,
+    complaint.upvoteCount ?? 0
   );
 
   const isAdminView = mode === 'admin' && profile?.role === 'admin';
+  const latestPhotoReport = reports.find((r) => Boolean(r.completionImageDataUrl));
 
   return (
     <DashboardLayout
@@ -443,6 +447,16 @@ export function ComplaintDetailPage({ mode }: ComplaintDetailPageProps) {
                 <MapPin className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                 {complaint.location}
               </span>
+              {complaint.locationCoords ? (
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${complaint.locationCoords.lat},${complaint.locationCoords.lng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-[11px] text-indigo-700 hover:underline tabular-nums"
+                >
+                  ({complaint.locationCoords.lat.toFixed(5)}, {complaint.locationCoords.lng.toFixed(5)})
+                </a>
+              ) : null}
               <span>Category: {formatCategoryLabel(complaint.category)}</span>
               <span className="inline-flex items-center gap-1.5">
                 <User className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
@@ -630,6 +644,23 @@ export function ComplaintDetailPage({ mode }: ComplaintDetailPageProps) {
                   </div>
                 );
               })}
+            </div>
+          ) : null}
+
+          {/* Before / After Photo Comparison Slider */}
+          {complaint.imageDataUrl && latestPhotoReport?.completionImageDataUrl ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 font-display">
+                  Before &amp; After Resolution Comparison
+                </h3>
+                <VerificationLabel status={latestPhotoReport.verificationStatus} />
+              </div>
+              <BeforeAfterSlider
+                beforeUrl={complaint.imageDataUrl}
+                afterUrl={latestPhotoReport.completionImageDataUrl}
+                altText={`Comparison for ${complaint.complaintId}`}
+              />
             </div>
           ) : null}
 
@@ -856,6 +887,15 @@ export function ComplaintDetailPage({ mode }: ComplaintDetailPageProps) {
               <SeverityLabel severity={complaint.priorityLabel} score={complaint.priorityScore} />
               <span className="text-xs text-slate-500">Severity: {complaint.severity}</span>
             </div>
+            {(complaint.upvoteCount ?? 0) > 0 ? (
+              <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900 flex items-center gap-2">
+                <ThumbsUp className="h-3.5 w-3.5 text-indigo-700 shrink-0" aria-hidden="true" />
+                <span>
+                  <strong className="tabular-nums">{complaint.upvoteCount}</strong> student
+                  {complaint.upvoteCount === 1 ? '' : 's'} confirmed this issue (&ldquo;Me Too&rdquo;).
+                </span>
+              </div>
+            ) : null}
             <p className="mt-3 text-xs text-slate-600 leading-relaxed">
               {priorityBreakdown.explanation}
             </p>

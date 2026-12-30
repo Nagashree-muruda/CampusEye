@@ -43,6 +43,7 @@ import {
   VerificationLabel,
 } from '../components/StatusIndicator';
 import { PageLoadingState } from '../components/LoadingSkeleton';
+import { BeforeAfterSlider } from '../components/BeforeAfterSlider';
 
 export function MaintenanceComplaintDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -265,6 +266,7 @@ export function MaintenanceComplaintDetailPage() {
 
   const isResolved = complaint.status === 'Resolved';
   const latestRejected = reports.find((r) => r.verificationStatus === 'Rejected');
+  const latestPhotoReport = reports.find((r) => Boolean(r.completionImageDataUrl));
 
   return (
     <DashboardLayout
@@ -357,6 +359,23 @@ export function MaintenanceComplaintDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Before / After Photo Comparison Slider */}
+          {complaint.imageDataUrl && latestPhotoReport?.completionImageDataUrl ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 font-display">
+                  Before &amp; After Comparison
+                </h3>
+                <VerificationLabel status={latestPhotoReport.verificationStatus} />
+              </div>
+              <BeforeAfterSlider
+                beforeUrl={complaint.imageDataUrl}
+                afterUrl={latestPhotoReport.completionImageDataUrl}
+                altText={`Comparison for ${complaint.complaintId}`}
+              />
+            </div>
+          ) : null}
 
           {/* Submitted Completion Reports */}
           {reports.length > 0 ? (

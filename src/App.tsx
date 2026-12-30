@@ -23,6 +23,8 @@ import { MyComplaintsPage } from './pages/MyComplaintsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportComplaintPage } from './pages/ReportComplaintPage';
 import { StudentDashboardPage } from './pages/StudentDashboardPage';
+import { CampusMapPage } from './pages/CampusMapPage';
+import { QrCodesPage } from './pages/QrCodesPage';
 import { TrackComplaintPage } from './pages/TrackComplaintPage';
 
 export default function App() {
@@ -38,6 +40,7 @@ export default function App() {
               <Route path="/admin/login" element={<AdminLoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/track" element={<TrackComplaintPage />} />
+              <Route path="/map" element={<CampusMapPage />} />
 
               {/* Student Routes */}
               <Route
@@ -119,6 +122,14 @@ export default function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AdminAnalyticsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/qr-codes"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <QrCodesPage />
                   </ProtectedRoute>
                 }
               />

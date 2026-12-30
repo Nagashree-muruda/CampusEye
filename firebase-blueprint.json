@@ -118,6 +118,14 @@
         "assignedAt": { "type": "string", "format": "date-time" },
         "acceptedAt": { "type": "string", "format": "date-time" },
         "latestReportId": { "type": "string", "maxLength": 128 },
+        "locationCoords": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "upvoteCount": { "type": "integer" },
         "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -156,6 +164,19 @@
           "type": "string",
           "enum": ["garbage", "pothole", "water_leakage", "damaged_equipment"]
         },
+        "severity": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High", "Critical"]
+        },
+        "priorityScore": { "type": "number" },
+        "locationCoords": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "upvoteCount": { "type": "integer" },
         "status": {
           "type": "string",
           "enum": ["Pending", "In Progress", "Awaiting Verification", "Resolved"]
@@ -257,7 +278,8 @@
             "report_approved",
             "report_rejected",
             "info_requested",
-            "overdue_alert"
+            "overdue_alert",
+            "duplicate_upvoted"
           ]
         },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
@@ -288,6 +310,18 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["count", "updatedAt"]
+    },
+    "ComplaintUpvote": {
+      "title": "ComplaintUpvote",
+      "description": "Single non-PII upvote record per authenticated user per complaint summary to prevent double-voting.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "complaintDocId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "complaintId": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "complaintDocId", "complaintId", "createdAt"]
     }
   },
   "firestore": {
@@ -301,7 +335,11 @@
     },
     "/complaintSummaries/{complaintDocId}": {
       "schema": { "$ref": "#/entities/ComplaintSummary" },
-      "description": "Non-PII complaint summaries for client-side duplicate detection."
+      "description": "Non-PII complaint summaries for client-side duplicate detection and live campus heatmap."
+    },
+    "/complaintSummaries/{complaintDocId}/upvotes/{userId}": {
+      "schema": { "$ref": "#/entities/ComplaintUpvote" },
+      "description": "Atomic per-user 'Me Too' upvote records preventing duplicate votes."
     },
     "/statusHistory/{historyId}": {
       "schema": { "$ref": "#/entities/StatusHistory" },

@@ -6,7 +6,9 @@ import {
   FilePlus2,
   LayoutDashboard,
   LogOut,
+  MapPin,
   Menu,
+  QrCode,
   Search,
   ShieldCheck,
   Users,
@@ -47,18 +49,22 @@ export function DashboardLayout({
         { to: '/admin/complaints', label: 'All Complaints', icon: ClipboardList },
         { to: '/admin/staff', label: 'Maintenance Staff', icon: Users },
         { to: '/admin/analytics', label: 'Analytics', icon: BarChart3 },
+        { to: '/map', label: 'Campus Map', icon: MapPin },
+        { to: '/admin/qr-codes', label: 'QR Codes', icon: QrCode },
         { to: '/track', label: 'Lookup by ID', icon: Search },
       ]
     : isMaintenance
       ? [
           { to: '/maintenance/dashboard', label: 'Dashboard', icon: LayoutDashboard },
           { to: '/maintenance/my-assignments', label: 'My Assignments', icon: Wrench },
+          { to: '/map', label: 'Campus Map', icon: MapPin },
           { to: '/track', label: 'Lookup Assigned ID', icon: Search },
         ]
       : [
           { to: '/student/dashboard', label: 'Dashboard', icon: LayoutDashboard },
           { to: '/student/report', label: 'Report Problem', icon: FilePlus2 },
           { to: '/student/my-complaints', label: 'My Complaints', icon: ClipboardList },
+          { to: '/map', label: 'Campus Map', icon: MapPin },
           { to: '/track', label: 'Track by ID', icon: Search },
         ];
 

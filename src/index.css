@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
@@ -11,6 +12,8 @@
     font-family: var(--font-sans);
     color: #0f172a;
     background-color: #f8fafc;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -20,6 +23,15 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  button, a, select, input, textarea {
+    outline-color: #4338ca;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #4338ca;
+    outline-offset: 2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -28,5 +40,15 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  aside, header button, .no-print {
+    display: none !important;
+  }
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
   }
 }

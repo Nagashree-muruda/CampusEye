@@ -1,4 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
+import { CAMPUS_LOCATIONS } from './campusConfig';
 import type {
   AICategoryPrediction,
   ComplaintCategory,
@@ -68,16 +69,7 @@ export const SEVERITY_OPTIONS: { value: ComplaintSeverity; label: string; descri
   { value: 'Critical', label: 'Critical', description: 'Immediate safety risk or major utility failure' },
 ];
 
-export const CAMPUS_LOCATION_PRESETS: string[] = [
-  'Main Academic Block',
-  'Central Library Courtyard',
-  'Engineering Block B',
-  'Student Hostel Complex',
-  'Campus Cafeteria & Plaza',
-  'Sports Ground & Parking Lot',
-  'Main Entrance Gate Road',
-  'Science & Lab Wing',
-];
+export const CAMPUS_LOCATION_PRESETS: string[] = CAMPUS_LOCATIONS.map((loc) => loc.name);
 
 export function formatCategoryLabel(category: AICategoryPrediction | string): string {
   switch (category) {

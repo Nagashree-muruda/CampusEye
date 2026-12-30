@@ -41,7 +41,13 @@ export type NotificationType =
   | 'report_approved'
   | 'report_rejected'
   | 'info_requested'
-  | 'overdue_alert';
+  | 'overdue_alert'
+  | 'duplicate_upvoted';
+
+export interface LocationCoords {
+  lat: number;
+  lng: number;
+}
 
 export interface UserProfile {
   uid: string;
@@ -67,10 +73,12 @@ export interface AISuggestion {
 
 export interface DuplicateMatch {
   complaintId: string;
+  docId?: string;
   similarity: number;
   status: ComplaintStatus;
   location: string;
   title: string;
+  upvoteCount?: number;
 }
 
 export interface Complaint {
@@ -99,6 +107,8 @@ export interface Complaint {
   assignedAt?: Timestamp | null;
   acceptedAt?: Timestamp | null;
   latestReportId?: string;
+  locationCoords?: LocationCoords | null;
+  upvoteCount?: number;
   isDemo: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -111,6 +121,10 @@ export interface ComplaintSummary {
   description: string;
   location: string;
   category: ComplaintCategory;
+  severity?: ComplaintSeverity;
+  priorityScore?: number;
+  locationCoords?: LocationCoords | null;
+  upvoteCount?: number;
   status: ComplaintStatus;
   isDemo: boolean;
   createdAt: Timestamp | null;
@@ -169,7 +183,9 @@ export interface PriorityBreakdown {
   label: PriorityLabel;
   severityPoints: number;
   duplicatePoints: number;
+  upvotePoints: number;
   similarReportCount: number;
+  upvoteCount: number;
   explanation: string;
 }
 

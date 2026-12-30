@@ -20,27 +20,39 @@ export function getPriorityLabel(score: number): PriorityLabel {
 
 export function calculatePriorityScore(
   severity: ComplaintSeverity,
-  similarReportCount: number
+  similarReportCount: number,
+  upvoteCount = 0
 ): PriorityBreakdown {
   const safeSimilarCount = Math.max(0, Math.floor(similarReportCount));
+  const safeUpvoteCount = Math.max(0, Math.floor(upvoteCount));
   const severityPoints = SEVERITY_POINTS[severity];
   const duplicatePoints = Math.min(20, safeSimilarCount * 5);
-  const score = Math.min(100, severityPoints + duplicatePoints);
+  const upvotePoints = Math.min(25, safeUpvoteCount * 5);
+  const score = Math.min(100, severityPoints + duplicatePoints + upvotePoints);
   const label = getPriorityLabel(score);
 
-  const explanation =
-    safeSimilarCount > 0
-      ? `Base severity "${severity}" (+${severityPoints}) plus ${safeSimilarCount} similar report${
-          safeSimilarCount === 1 ? '' : 's'
-        } (+${duplicatePoints}, capped at +20) = ${score}/100 (${label}).`
-      : `Base severity "${severity}" (+${severityPoints}) with 0 similar reports (+0) = ${score}/100 (${label}).`;
+  const parts: string[] = [`Base severity "${severity}" (+${severityPoints})`];
+  if (safeSimilarCount > 0) {
+    parts.push(
+      `${safeSimilarCount} similar report${safeSimilarCount === 1 ? '' : 's'} (+${duplicatePoints}, max +20)`
+    );
+  } else {
+    parts.push('0 similar reports (+0)');
+  }
+  if (safeUpvoteCount > 0) {
+    parts.push(
+      `${safeUpvoteCount} Me Too upvote${safeUpvoteCount === 1 ? '' : 's'} (+${upvotePoints}, max +25)`
+    );
+  }
 
   return {
     score,
     label,
     severityPoints,
     duplicatePoints,
+    upvotePoints,
     similarReportCount: safeSimilarCount,
-    explanation,
+    upvoteCount: safeUpvoteCount,
+    explanation: `${parts.join(' + ')} = ${score}/100 (${label}).`,
   };
 }

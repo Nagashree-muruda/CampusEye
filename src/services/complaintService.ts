@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
@@ -16,6 +17,7 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import { calculatePriorityScore } from './priorityService';
 import { createNotificationSafe, notifyAdminsSafe } from './notificationService';
 import { getPriorityLabelForScore } from '../utils/formatters';
+import { CAMPUS_LOCATIONS } from '../utils/campusConfig';
 import type {
   AISuggestion,
   Complaint,
@@ -24,10 +26,29 @@ import type {
   ComplaintStatus,
   ComplaintSummary,
   DuplicateMatch,
+  LocationCoords,
   StatusHistoryEntry,
   UserProfile,
   UserRole,
 } from '../types';
+
+function parseCoords(raw: unknown): LocationCoords | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const lat = Number(obj.lat);
+  const lng = Number(obj.lng);
+  if (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  ) {
+    return { lat, lng };
+  }
+  return null;
+}
 
 function mapComplaintDoc(id: string, data: Record<string, unknown>): Complaint {
   return {
@@ -60,6 +81,8 @@ function mapComplaintDoc(id: string, data: Record<string, unknown>): Complaint {
     assignedAt: (data.assignedAt as Timestamp | null) ?? null,
     acceptedAt: (data.acceptedAt as Timestamp | null) ?? null,
     latestReportId: data.latestReportId ? String(data.latestReportId) : '',
+    locationCoords: parseCoords(data.locationCoords),
+    upvoteCount: Number(data.upvoteCount ?? 0),
     isDemo: Boolean(data.isDemo),
     createdAt: (data.createdAt as Timestamp | null) ?? null,
     updatedAt: (data.updatedAt as Timestamp | null) ?? null,
@@ -84,6 +107,11 @@ export async function fetchComplaintSummaries(maxItems = 100): Promise<Complaint
         description: String(data.description ?? ''),
         location: String(data.location ?? ''),
         category: data.category as ComplaintCategory,
+        severity: data.severity ? (data.severity as ComplaintSeverity) : undefined,
+        priorityScore:
+          typeof data.priorityScore === 'number' ? Number(data.priorityScore) : undefined,
+        locationCoords: parseCoords(data.locationCoords),
+        upvoteCount: Number(data.upvoteCount ?? 0),
         status: (data.status as ComplaintStatus) ?? 'Pending',
         isDemo: Boolean(data.isDemo),
         createdAt: (data.createdAt as Timestamp | null) ?? null,
@@ -104,6 +132,7 @@ export interface SubmitComplaintInput {
   imageDataUrl: string;
   aiSuggestion: AISuggestion | null;
   duplicateMatches: DuplicateMatch[];
+  locationCoords?: LocationCoords | null;
 }
 
 export async function submitComplaint(input: SubmitComplaintInput): Promise<{
@@ -149,6 +178,8 @@ export async function submitComplaint(input: SubmitComplaintInput): Promise<{
         priorityLabel: priority.label,
         status: 'Pending',
         adminRemarks: '',
+        ...(input.locationCoords ? { locationCoords: input.locationCoords } : {}),
+        upvoteCount: 0,
         isDemo: false,
         createdAt: now,
         updatedAt: now,
@@ -160,6 +191,10 @@ export async function submitComplaint(input: SubmitComplaintInput): Promise<{
         description: input.description.trim(),
         location: input.location.trim(),
         category: input.category,
+        severity: input.severity,
+        priorityScore: priority.score,
+        ...(input.locationCoords ? { locationCoords: input.locationCoords } : {}),
+        upvoteCount: 0,
         status: 'Pending',
         isDemo: false,
         createdAt: now,
@@ -438,6 +473,7 @@ export async function updateComplaintPriority(params: {
   const newLabel = getPriorityLabelForScore(clampedScore);
   const trimmedReason = reason.trim();
   const complaintRef = doc(db, 'complaints', complaint.id);
+  const summaryRef = doc(db, 'complaintSummaries', complaint.id);
   const historyRef = doc(collection(db, 'statusHistory'));
   const now = serverTimestamp();
 
@@ -447,6 +483,9 @@ export async function updateComplaintPriority(params: {
     priorityLabel: newLabel,
     priorityOverrideReason: trimmedReason,
     updatedAt: now,
+  });
+  batch.update(summaryRef, {
+    priorityScore: clampedScore,
   });
 
   batch.set(historyRef, {
@@ -691,38 +730,43 @@ const DEMO_SEED_TEMPLATES: Array<{
   location: string;
   category: ComplaintCategory;
   severity: ComplaintSeverity;
+  locationCoords: LocationCoords;
 }> = [
   {
-    title: 'Overflowing waste bins behind Engineering Block B',
+    title: 'Overflowing waste bins near Campus Canteen Plaza',
     description:
-      'Three large garbage bins near the Engineering Block B rear staircase have been overflowing since yesterday afternoon, attracting stray dogs and blocking the pedestrian path.',
-    location: 'Engineering Block B',
+      'Three large garbage bins outside the Campus Canteen dining area have been overflowing since yesterday afternoon, attracting stray animals and blocking the walkway.',
+    location: CAMPUS_LOCATIONS[6]?.name ?? 'Campus Canteen & Plaza',
     category: 'garbage',
     severity: 'High',
+    locationCoords: { lat: 17.3293, lng: 76.8518 },
   },
   {
-    title: 'Deep road pothole near Main Entrance Gate',
+    title: 'Deep road pothole near Main Entrance Gate (Ring Rd)',
     description:
-      'A wide asphalt crater approximately 40 cm across has formed on the main incoming lane near the security gate, creating a hazard for two-wheelers and campus shuttle buses.',
-    location: 'Main Entrance Gate Road',
+      'A wide asphalt crater approximately 40 cm across has formed on the incoming lane beside the security gate on Kusnoor Road / Ring Rd, creating a hazard for two-wheelers.',
+    location: CAMPUS_LOCATIONS[8]?.name ?? 'Main Entrance Gate (Ring Rd / Kusnoor Rd)',
     category: 'pothole',
     severity: 'Critical',
+    locationCoords: { lat: 17.3289, lng: 76.8511 },
   },
   {
-    title: 'Continuous water pipe leak in Hostel Complex corridor',
+    title: 'Continuous water pipe leak in Student Hostel corridor',
     description:
       'The drinking water supply joint on the ground floor corridor of Student Hostel Complex is leaking steadily, leaving standing water along the walkway.',
-    location: 'Student Hostel Complex',
+    location: CAMPUS_LOCATIONS[5]?.name ?? 'Student Hostel Complex',
     category: 'water_leakage',
     severity: 'Medium',
+    locationCoords: { lat: 17.3311, lng: 76.8526 },
   },
   {
-    title: 'Broken outdoor seating bench at Library Courtyard',
+    title: 'Broken reading desk lamp at Central Library Hall',
     description:
-      'One of the metal and wood benches facing the Central Library Courtyard has a snapped support bracket and loose bolts.',
-    location: 'Central Library Courtyard',
+      'Two LED tube lights and one desk outlet near the back row of the Central Library Reading Hall are flickering and non-functional.',
+    location: CAMPUS_LOCATIONS[2]?.name ?? 'Central Library & Reading Hall',
     category: 'damaged_equipment',
     severity: 'Low',
+    locationCoords: { lat: 17.3301, lng: 76.8524 },
   },
 ];
 
@@ -760,6 +804,8 @@ export async function seedDemoComplaints(admin: UserProfile): Promise<number> {
           priorityLabel: priority.label,
           status: 'Pending',
           adminRemarks: '',
+          locationCoords: template.locationCoords,
+          upvoteCount: 0,
           isDemo: true,
           createdAt: now,
           updatedAt: now,
@@ -771,6 +817,10 @@ export async function seedDemoComplaints(admin: UserProfile): Promise<number> {
           description: template.description,
           location: template.location,
           category: template.category,
+          severity: template.severity,
+          priorityScore: priority.score,
+          locationCoords: template.locationCoords,
+          upvoteCount: 0,
           status: 'Pending',
           isDemo: true,
           createdAt: now,
@@ -808,5 +858,123 @@ export async function clearDemoComplaints(): Promise<number> {
     return snap.size;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchUserUpvotedDocIds(
+  docIds: string[],
+  userUid: string
+): Promise<Set<string>> {
+  const upvoted = new Set<string>();
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean))).slice(0, 20);
+  await Promise.all(
+    uniqueIds.map(async (docId) => {
+      try {
+        const snap = await getDoc(doc(db, 'complaintSummaries', docId, 'upvotes', userUid));
+        if (snap.exists()) upvoted.add(docId);
+      } catch {
+        // Ignore individual lookup errors gracefully
+      }
+    })
+  );
+  return upvoted;
+}
+
+/**
+ * Atomically records a "Me Too" upvote on an existing complaint summary,
+ * increments upvoteCount, and boosts its priorityScore by +5 (capped at 100).
+ * Enforced server-side by Firestore Security Rules so each user can vote once.
+ */
+export async function upvoteExistingComplaint(params: {
+  summaryDocId: string;
+  complaintId: string;
+  user: UserProfile;
+}): Promise<{ newUpvoteCount: number; newPriorityScore: number | null }> {
+  const { summaryDocId, complaintId, user } = params;
+  const summaryRef = doc(db, 'complaintSummaries', summaryDocId);
+  const complaintRef = doc(db, 'complaints', summaryDocId);
+  const upvoteRef = doc(db, 'complaintSummaries', summaryDocId, 'upvotes', user.uid);
+
+  try {
+    const [existingVote, summarySnap] = await Promise.all([
+      getDoc(upvoteRef),
+      getDoc(summaryRef),
+    ]);
+
+    if (existingVote.exists()) {
+      throw new Error('You have already upvoted this complaint.');
+    }
+    if (!summarySnap.exists()) {
+      throw new Error('Existing complaint summary could not be found.');
+    }
+
+    const summaryData = summarySnap.data();
+    if (summaryData.status === 'Resolved') {
+      throw new Error('Resolved complaints cannot receive new upvotes.');
+    }
+
+    const currentVotes = Number(summaryData.upvoteCount ?? 0);
+    const nextVotes = currentVotes + 1;
+    const hasScore = typeof summaryData.priorityScore === 'number';
+    const currentScore = hasScore ? Number(summaryData.priorityScore) : null;
+    const nextScore = currentScore !== null ? Math.min(100, currentScore + 5) : null;
+    const nextLabel = nextScore !== null ? getPriorityLabelForScore(nextScore) : null;
+
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+
+    batch.set(upvoteRef, {
+      userId: user.uid,
+      complaintDocId: summaryDocId,
+      complaintId: String(summaryData.complaintId ?? complaintId),
+      createdAt: now,
+    });
+
+    if (nextScore !== null && nextLabel !== null) {
+      batch.update(summaryRef, {
+        upvoteCount: nextVotes,
+        priorityScore: nextScore,
+      });
+      batch.update(complaintRef, {
+        upvoteCount: increment(1),
+        priorityScore: nextScore,
+        priorityLabel: nextLabel,
+        updatedAt: now,
+      });
+    } else {
+      batch.update(summaryRef, {
+        upvoteCount: nextVotes,
+      });
+      batch.update(complaintRef, {
+        upvoteCount: increment(1),
+        updatedAt: now,
+      });
+    }
+
+    await batch.commit();
+
+    void notifyAdminsSafe({
+      senderId: user.uid,
+      senderName: user.fullName || user.email,
+      type: 'duplicate_upvoted',
+      title: `Priority boosted ("Me Too"): ${String(summaryData.complaintId ?? complaintId)}`,
+      message: `${user.fullName} confirmed the same issue "${String(summaryData.title ?? '')}" at ${String(summaryData.location ?? '')}. Total upvotes: ${nextVotes}${nextScore !== null ? ` (priority now ${nextScore}/100)` : ''}.`,
+      complaintDocId: summaryDocId,
+      complaintId: String(summaryData.complaintId ?? complaintId),
+    });
+
+    return {
+      newUpvoteCount: nextVotes,
+      newPriorityScore: nextScore,
+    };
+  } catch (error) {
+    if (error instanceof Error && (
+      error.message.includes('already upvoted') ||
+      error.message.includes('Resolved complaints') ||
+      error.message.includes('could not be found')
+    )) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `complaintSummaries/${summaryDocId}/upvotes/${user.uid}`);
   }
 }
